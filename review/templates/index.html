@@ -1,0 +1,103 @@
+{% extends "base.html" %}{% block content %}<h1>{{ roles[g.user.role] }}工作台</h1>
+{% if g.user.role=="operator" %}<section>
+<h2>导入校验视频</h2>
+<form id="import"
+            class="fields"
+            method="post"
+            action="/import"
+            enctype="multipart/form-data">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<input type="hidden" name="job" value="{{ job }}">
+<label>天平<select name="device" required>
+<option value="">请选择</option>{% for c in configs if c.active %}<option value="{{ c.code }}">{{ c.code }} · {{ c.uid }}</option>{% endfor %}</select>
+</label>
+<label>仓库样例<select name="sample">
+<option value="">请选择</option>{% for name in samples %}<option>{{ name }}</option>{% endfor %}</select>
+</label>
+<label>
+        或上传 MP4<input type="file" name="video" accept="video/mp4">
+</label>
+<button class="primary">分析视频</button>
+</form>
+<div id="status" hidden>
+        正在读取视频与片头编号　<progress max="100" value="0">
+</progress>
+<output>
+</output>
+</div>
+</section>
+    <script>
+        document.querySelector('#import').onsubmit = async function(e) {
+            e.preventDefault();
+            const form = this,
+                btn = form.querySelector('button'),
+                status = document.querySelector('#status');
+            btn.disabled = true;
+            status.hidden = false;
+            const timer = setInterval(async () => {
+                try {
+                    const r = await fetch('/progress/{{job}}');
+                    const v = (await r.json()).percent;
+                    status.querySelector('progress').value = v;
+                    status.querySelector('output').textContent = v + '%'
+                } catch {}
+            }, 800);
+            try {
+                const r = await fetch(form.action, {
+                    method: 'POST',
+                    body: new FormData(form)
+                });
+                if (r.redirected) {
+                    location.assign(r.url)
+                } else {
+                    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+                    alert(doc.querySelector('.warn')?.textContent || '导入失败，请重试')
+                }
+            } catch {
+                alert('连接中断，请检查草稿列表')
+            } finally {
+                clearInterval(timer);
+                btn.disabled = false;
+                status.hidden = true
+            }
+        };
+    </script>
+{% endif %}
+<section>
+<h2>校验记录</h2>{% if g.user.role=="operator" %}<p>
+<a href="/">本人及待认领草稿</a>
+<a href="/?scope=lab">实验室全部记录</a>
+</p>{% endif %}<form class="fields">
+<label>天平<select name="device">
+<option value="">全部</option>{% for c in configs %}<option {% if request.args.device==c.code %}selected{% endif %}>{{ c.code }}</option>{% endfor %}</select>
+</label>
+    {% for k,t,kind in [('from','开始日期','date'),('to','结束日期','date'),('owner','校验人账号','text')] %}<label>{{ t }}<input type="{{ kind }}" name="{{ k }}" value="{{ request.args.get(k,'') }}">
+</label>{% endfor %}
+    {% for k,t,choices in [('state','状态',states),('result','测量结论',['合格','不合格','待核对'])] %}<label>{{ t }}<select name="{{ k }}">
+<option value="">全部</option>{% for c in choices %}<option {% if request.args.get(k)==c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+</label>{% endfor %}<button>查询</button>
+</form>
+    {% if g.user.role=="reviewer" %}<p>
+<a href="/?state=待复核">打开待复核队列</a>
+<a href="{{ url_for('reports.export',**request.args.to_dict()) }}">导出筛选范围内已确认记录（PDF）</a>　<a href="{{ url_for('reports.excel',**request.args.to_dict()) }}">下载演示 Excel</a>
+</p>{% endif %}
+    <div class="scroll">
+<table>
+<tr>
+<th>天平 / 视频</th>
+<th>校验人</th>
+<th>状态</th>
+<th>操作</th>
+</tr>{% for r in records %}<tr>
+<td>
+<b>{{ r.device }}</b>　{{ r.name }}</td>
+<td>{{ r.owner or '旧草稿待认领' }}</td>
+<td>{{ r.state }}</td>
+<td>
+<a href="{{ url_for('show',key=r.id) }}">打开记录</a>
+</td>
+</tr>{% else %}<tr>
+<td colspan="4">暂无符合条件的记录。</td>
+</tr>{% endfor %}</table>
+</div>
+</section>{% endblock %}

@@ -1,0 +1,64 @@
+{% extends "base.html" %}{% block content %}<h1>设备、砝码盒与记录模板</h1>
+{% for c in configs+[{}] %}<details>
+<summary>{{ c.code or '新增设备' }}　{{ c.uid }}　{% if c %}v{{ c.revision }} · {{'启用' if c.active else '停用'}}{% endif %}</summary>
+<form method="post">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<input type="hidden" name="version" value="{{ c.revision or 0 }}">
+<div class="fields">{% for k,t in [('code','天平编号'),('uid','设备唯一号'),('department','科室'),('box','砝码盒号'),('manufacturer','厂商'),('model','型号'),('serial','出厂序列号'),('firmware','软件版本')] %}<label>{{ t }}<input name="{{ k }}"
+            value="{{ c.get(k,'') }}"
+            {% if c and k=='code' %}readonly{% endif %}>
+</label>{% endfor %}<label>内部校正方式<select name="mode">{% for a in ['手动触发','自动触发','NA'] %}<option {% if c.mode==a %}selected{% endif %}>{{ a }}</option>{% endfor %}</select>
+</label>
+{% for k,t in [('ranges','各量程 Max（g）'),('divisions','对应分度值（mg）'),('weights','盒内三个标称值（g）')] %}<label>{{ t }}<input required
+            name="{{ k }}"
+            value="{{ c.get(k,[])|join(',') }}"
+            placeholder="用逗号分隔">
+</label>{% endfor %}<label>各砝码使用第几量程<input required
+            name="groups"
+            value="{% for i in c.get('groups',[]) %}{{ i+1 }}{{',' if not loop.last}}{% endfor %}"
+            placeholder="例如 1,2,2">
+</label>
+<label>清单限度（每组下限,上限）<input name="limits"
+            value="{% for pair in c.get('limits',[]) %}{{ pair|join(',') }}{{',' if not loop.last}}{% endfor %}"
+            placeholder="留空按公式生成">
+</label>
+<label>
+<input type="checkbox"
+            name="active"
+            {% if c.get('active',true) %}checked{% endif %}> 启用该设备与砝码盒组合</label>
+</div>
+<button class="primary">确认并保存配置版本</button>
+</form>
+</details>{% endfor %}
+<h2>砝码盒</h2>{% for b in boxes+[{}] %}<details>
+<summary>{{ b.code or '新增砝码盒' }}　{{ b.weights|join(" / ") }} g　{{'启用' if b.active else ('停用' if b else '')}}</summary>
+<form method="post" class="fields">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<input type="hidden" name="kind" value="box">
+<input type="hidden" name="version" value="{{ b.revision or 0 }}">
+<label>盒号<input name="code"
+            value="{{ b.code }}"
+            placeholder="FM2512921"
+            {{'readonly' if b}}>
+</label>
+<label>盒内标称值 g<input required name="weights" value="{{ b.weights|join(',') }}">
+</label>
+<label>
+<input type="checkbox" name="active" {{ 'checked' if b.get('active',true) }}>启用</label>
+<button>确认并保存砝码盒版本</button>
+</form>
+</details>{% endfor %}
+<details>
+<summary>配置变更记录</summary>{% for r in revisions %}<p>{{ r.at }}　{{ r.actor }}　{{ r.action }}　{{ r.target }}　v{{ r.detail }}</p>{% endfor %}</details>
+<section>
+<h2>记录模板 v{{ tpl.revision }}</h2>
+<form method="post" class="fields">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<input type="hidden" name="kind" value="template">
+<input type="hidden" name="version" value="{{ tpl.revision }}">
+{% for k,t in [('title','表头标题'),('note_label','备注栏标题'),('extra','附加字段名称')] %}<label>{{ t }}<input name="{{ k }}" value="{{ tpl[k] }}">
+</label>{% endfor %}<label>PDF 版式<select name="layout">{% for v in ['纵向','横向'] %}<option {% if v==tpl.layout %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+</label>
+<button>保存新模板</button>
+</form>
+</section>{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}{% block content %}<h1>统计与趋势</h1>
+<section>
+<form class="fields">
+<label>天平<select name="device">
+<option value="">全部</option>{% for c in configs %}<option {% if request.args.device==c.code %}selected{% endif %}>{{ c.code }}</option>{% endfor %}</select>
+</label>{% for k,t in [('from','开始日期'),('to','结束日期'),('week','周表所在日期')] %}<label>{{ t }}<input type="date" name="{{ k }}" value="{{ request.args.get(k,'') }}">
+</label>{% endfor %}<button>查询</button>
+</form>
+</section>
+{% if chosen %}<section>
+<h2>已确认记录 · 选择校验日期</h2>
+<form class="fields">{% for k in ['device','from','to','week'] %}<input type="hidden" name="{{ k }}" value="{{ request.args.get(k,'') }}">{% endfor %}<select name="record">{% for r in records %}<option value="{{ r.id }}" {% if chosen.id==r.id %}selected{% endif %}>{{ r.device }} · {{(r.meta|fromjson).start}} · {{ r.owner }} · {{ r.id[:8] }}</option>{% endfor %}</select>
+<button>查看趋势</button>
+</form>
+<div class="charts">{% for c in charts %}<div>
+<h3>{{ c.w }} g</h3>
+<svg viewBox="0 0 310 165" role="img" aria-label="{{ c.w }} 克三次测量">
+<path d="M55 20 V140 H270" fill="none" stroke="#809492" />{% for y,v in [(20,c.top),(65,c.limits[1]),(95,c.limits[0]),(140,c.bottom)] %}<text x="52" y="{{ y+4 }}" text-anchor="end" font-size="8">{{ v }}</text>
+<line x1="55" y1="{{ y }}" x2="265" y2="{{ y }}" stroke="{{'#b46721' if y in [65,95] else '#acbabb'}}" stroke-dasharray="4 3" />{% endfor %}
+<line x1="{{ c.low.x }}" y1="{{ c.low.y }}" x2="{{ c.high.x }}" y2="{{ c.high.y }}" stroke="#13665f" />{% for p in c.points %}<circle cx="{{ p.x }}" cy="{{ p.y }}" r="4" fill="#13665f" />
+<text x="{{ p.x }}" y="158" font-size="10" text-anchor="middle">{{ loop.index }} · {{ p.value }}{{' ↑↓' if p.outside}}</text>{% endfor %}</svg>
+</div>{% endfor %}</div>
+<p>虚线标出 ±0.05% 限度；纵轴按标称值 ±0.2% 显示。超出图幅的点标在边界，图下保留原值。</p>
+</section>
+<section>
+<h2>{{ code }} · 五天周统计</h2>{% if g.user.role=="reviewer" %}<a href="{{ url_for('reports.statistics',device=code,week=days[0],record=chosen.id,format='pdf',**{'from':request.args.get('from',''),'to':request.args.get('to','')}) }}">下载本周正式 PDF</a>{% endif %}<div class="scroll">
+<table class="week">
+<tr>{% for day in days %}<th>{{ day }}</th>{% endfor %}</tr>
+<tr>{% for col in week %}<td>{% for d in col %}<p>清洁 {{ d.meta.clean }} · 水平 {{ d.meta.level }}</p>
+<p>内校 {{ d.meta.internal }} · 外校 {{ d.meta.external }}</p>
+<p>砝码盒 {{ d.cfg.box }}</p>{% for r in d.rows %}<p>{{ r.clock[-5:] }}　{{ r.value }} {{ r.unit }}</p>{% endfor %}<p>{{ d.overall }} · {{ d.release }}</p>
+<p>备注 {{ d.meta.remark }}</p>
+<p>{{ d.meta.signed }} / {{ d.meta.reviewer }}</p>{% else %}无已确认记录{% endfor %}</td>{% endfor %}</tr>
+</table>
+</div>
+</section>{% else %}<section>当前日期范围内暂无已确认记录。</section>{% endif %}{% if pending %}<details>
+<summary>待复核预览（{{ pending|length }}）</summary>{% for r in pending %}<p>
+<a href="/records/{{ r.id }}">{{ r.device }} · {{(r.meta|fromjson).start}} · {{ r.owner }}</a>　待复核</p>{% endfor %}</details>{% endif %}{% endblock %}

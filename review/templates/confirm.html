@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block content %}
+<h1>再次确认操作</h1><section><p>{{message}}</p>
+<form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}">
+<input type="hidden" name="confirmation" value="{{challenge}}">
+{% for k,v in fields.items() %}<input type="hidden" name="{{k}}" value="{{v}}">{% endfor %}
+<a href="{{url_for('show',key=request.view_args.key) if request.view_args and request.view_args.get('key') else url_for('manage.config')}}">取消并返回</a>
+<button class="primary">确认执行</button></form></section>{% endblock %}

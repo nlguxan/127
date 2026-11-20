@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}电子天平日常校验{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static',filename='lab.css') }}">
+</head>
+<body>
+<header>
+<a class="brand" href="/">电子天平日常校验</a>{% if g.user %}<nav>{% if g.user.role=="admin" %}<a href="/admin">系统管理</a>{% else %}<a href="/">工作台</a>
+<a href="/reports">统计与趋势</a>{% if g.user.role=="reviewer" %}<a href="/config">清单与模板</a>{% endif %}{% endif %}</nav>
+<form method="post" action="/logout">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<span>{{ g.user.name }}（{{g.user.code}}）</span>
+<button>退出</button>
+</form>{% endif %}</header>
+<main>
+    {% block content %}{% endblock %}
+</main>
+</body>
+</html>

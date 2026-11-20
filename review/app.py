@@ -1,0 +1,536 @@
+"""实验室内网服务。入口 python -m review.app。"""
+
+import json
+import os
+import re
+import secrets
+import time
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+from flask import (
+    Flask,
+    abort,
+    g,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash
+
+from .analysis import analyze
+from .domain import ACTIONS, STATUSES, details, problems
+from .management import management
+from .media import capture_time, cards
+from .queries import filtered
+from .reports import reports
+from .security import allow, confirmation, install
+from .store import audit, database, dump, fetch, latest_configs, now, transaction
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLES = ROOT / "图片视频"
+app = Flask(__name__)
+app.config.update(
+    DATA=Path(os.environ.get("BALANCE_DATA", ROOT / ".review-data")),
+    MAX_CONTENT_LENGTH=256 * 1024 * 1024,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
+with app.app_context(), transaction() as db:
+    db.execute(
+        "INSERT OR IGNORE INTO settings VALUES('session_key',?)",
+        (secrets.token_hex(32),),
+    )
+    app.secret_key = db.execute(
+        "SELECT value FROM settings WHERE name='session_key'"
+    ).fetchone()[0]
+app.jinja_env.filters["fromjson"] = json.loads
+install(app)
+progress = {}
+
+
+def record(key):
+    with closing(database()) as db:
+        return fetch(db, key)
+
+
+@app.errorhandler(HTTPException)
+def error(err):
+    if err.code == 403 and g.get("user"):
+        with transaction() as db:
+            audit(db, g.user["code"], "拒绝访问", request.path)
+    return render_template("error.html", message=err.description), err.code
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        code = request.form.get("code", "").strip()
+        with transaction() as db:
+            user = db.execute(
+                "SELECT * FROM users WHERE code=? AND active=1", (code,)
+            ).fetchone()
+            ok = user and check_password_hash(
+                user["password"], request.form.get("password", "")
+            )
+            audit(db, code[:40], "登录成功" if ok else "登录失败")
+        if not ok:
+            return render_template("login.html", error="账号、密码或启用状态有误"), 401
+        session.clear()
+        session.update(user=code, epoch=user["epoch"], last=int(time.time()))
+        return redirect("/")
+    return render_template("login.html")
+
+
+@app.post("/logout")
+def logout():
+    with transaction() as db:
+        audit(db, g.user["code"], "退出")
+    session.clear()
+    return redirect("/login")
+
+
+@app.get("/")
+def index():
+    if g.user["role"] == "admin":
+        return redirect("/admin")
+    with closing(database()) as db:
+        records = filtered(db)
+        configs = latest_configs(db)
+    if not request.args and g.user["role"] == "operator":
+        records = [r for r in records if r["owner"] in ("", g.user["code"])]
+    return render_template(
+        "index.html",
+        records=records,
+        configs=configs,
+        states=STATUSES,
+        samples=sorted(p.name for p in SAMPLES.glob("*.mp4")),
+        job=uuid4().hex,
+    )
+
+
+@app.get("/progress/<job>")
+@allow("operator")
+def job_progress(job):
+    return {"percent": progress.get((g.user["code"], job), 0)}
+
+
+@app.post("/import")
+@allow("operator")
+def import_video():
+    device = request.form.get("device", "")
+    actor = g.user["code"]
+    with closing(database()) as db:
+        cfg = next(
+            (c for c in latest_configs(db) if c["code"] == device and c["active"]), None
+        )
+        from .store import box_status
+
+        if cfg:
+            box = box_status(db, cfg)
+            if not box:
+                abort(400, "砝码盒已停用或配置不匹配")
+            cfg["box_revision"] = box["revision"]
+        tpl = db.execute(
+            "SELECT body FROM templates ORDER BY revision DESC LIMIT 1"
+        ).fetchone()[0]
+        confidence = float(
+            db.execute("SELECT value FROM settings WHERE name='confidence'").fetchone()[
+                0
+            ]
+        )
+        unstable = int(
+            db.execute("SELECT value FROM settings WHERE name='unstable'").fetchone()[0]
+        )
+    if not cfg:
+        abort(400, "请选择有效天平")
+    key = uuid4().hex
+    upload = request.files.get("video")
+    uploaded = bool(upload and upload.filename)
+    if uploaded:
+        name = Path(upload.filename).name
+        if not name.lower().endswith(".mp4"):
+            abort(400, "请选择 MP4 视频")
+        path = Path(app.config["DATA"]) / "videos" / (key + ".mp4")
+        path.parent.mkdir(exist_ok=True)
+    else:
+        name = request.form.get("sample", "")
+        if name not in {p.name for p in SAMPLES.glob("*.mp4")}:
+            abort(400, "请选择视频")
+        path = SAMPLES / name
+    job = (actor, request.form.get("job", key))
+
+    def update(value):
+        progress[job] = value
+
+    try:
+        if uploaded:
+            upload.save(path)
+        update(1)
+        result = analyze(
+            path,
+            device,
+            weights=cfg["weights"],
+            progress=lambda p: update(2 + int(p * 0.8)),
+        )
+        result["cards"] = cards.scan(path, confidence)
+        result["unstable"] = unstable
+        meta = dict(
+            start=capture_time(path),
+            remark="无",
+            person=result["cards"].get("person", ""),
+            card=result["cards"].get("card", ""),
+            size=path.stat().st_size,
+        )
+        rows = []
+        for i in range(9):
+            row = dict(value="", unit="g", time="", sop=False)
+            if len(result["selected"]) == 9:
+                r = result["intervals"][result["selected"][i]]
+                row.update(
+                    value=r["value"], unit=r["unit"], time=str(r["end"]), sop=r["sop"]
+                )
+            rows.append(row)
+        with transaction() as db:
+            db.execute(
+                """INSERT INTO records(id,name,path,device,analysis,rows,history,version,owner,meta,config,template)
+                         VALUES(?,?,?,?,?,?,'[]',0,?,?,?,?)""",
+                (
+                    key,
+                    name,
+                    str(path),
+                    device,
+                    dump(result),
+                    dump(rows),
+                    actor,
+                    dump(meta),
+                    dump(cfg),
+                    tpl,
+                ),
+            )
+            audit(db, actor, "导入视频", key, name)
+    except Exception as exc:
+        if uploaded:
+            path.unlink(missing_ok=True)
+        with transaction() as db:
+            audit(db, actor, "导入失败", name, type(exc).__name__)
+        if isinstance(exc, ValueError):
+            abort(400, str(exc))
+        raise
+    finally:
+        progress.pop(job, None)
+    return redirect(url_for("show", key=key))
+
+
+@app.get("/records/<key>")
+@allow("operator", "reviewer")
+def show(key):
+    rec = record(key)
+    d = details(rec)
+    if d["overall"] == "配置缺失":
+        return render_template("missing_config.html", rec=rec, rows=d["rows"])
+    return render_template(
+        "show.html",
+        rec=rec,
+        result=json.loads(rec["analysis"]),
+        d=d,
+        errors=problems(rec),
+        history=json.loads(rec["history"]),
+        actions=ACTIONS,
+        editable=g.user["role"] == "operator"
+        and rec["owner"] == g.user["code"]
+        and rec["state"] != "已确认",
+    )
+
+
+@app.get("/records/<key>/photo/<int:index>")
+@allow("operator", "reviewer")
+def receipt_photo(key, index):
+    import io
+
+    with closing(database()) as db:
+        rows = json.loads(fetch(db, key)["rows"])
+        if not 0 <= index < len(rows) or not rows[index].get("photo"):
+            abort(404)
+        image = db.execute(
+            "SELECT image FROM photos WHERE id=?", (rows[index]["photo"],)
+        ).fetchone()
+    return send_file(io.BytesIO(image[0]), mimetype="image/jpeg")
+
+
+@app.get("/records/<key>/video")
+@allow("operator", "reviewer")
+def video(key):
+    return send_file(record(key)["path"], mimetype="video/mp4", conditional=True)
+
+
+def current(db, key):
+    rec = fetch(db, key)
+    if request.form.get("version") != str(rec["version"]):
+        abort(409, "记录已更新，请刷新后重试")
+    return rec
+
+
+def ownership(rec):
+    if rec["owner"] != g.user["code"]:
+        abort(403, "仅原校验人员可以修改")
+
+
+def push_event(db, rec, state, meta, rows, action, reason):
+    actor = g.user["code"]
+    history = json.loads(rec["history"])
+    before = json.loads(rec["rows"])
+    changes = [
+        dict(row=i + 1, before=b, after=a)
+        for i, (b, a) in enumerate(zip(before, rows))
+        if b != a
+    ]
+    history.append(
+        dict(
+            at=now(),
+            actor=actor,
+            action=action,
+            reason=reason,
+            changes=changes,
+            previous_meta=json.loads(rec["meta"]),
+            meta=meta,
+            state=state,
+        )
+    )
+    db.execute(
+        "UPDATE records SET rows=?,history=?,meta=?,state=?,version=version+1 WHERE id=?",
+        (dump(rows), dump(history), dump(meta), state, rec["id"]),
+    )
+    audit(db, actor, action, rec["id"], reason)
+
+
+@app.post("/records/<key>/save")
+@allow("operator")
+def save(key):
+    form = request.form
+    with transaction() as db:
+        rec = current(db, key)
+        ownership(rec)
+        if rec["state"] == "已确认":
+            abort(409, "记录已锁定，须新建更正版")
+        rows = json.loads(rec["rows"])
+        meta = json.loads(rec["meta"])
+        duration = json.loads(rec["analysis"])["duration"]
+        reason = form.get("reason", "").strip()
+        changed = False
+        for i, r in enumerate(rows):
+            photo = request.files.get("photo" + str(i))
+            if photo and photo.filename:
+                import io
+
+                from PIL import Image
+
+                raw = photo.read(8 * 1024 * 1024 + 1)
+                if len(raw) > 8 * 1024 * 1024:
+                    abort(400, "单张小票照片最多 8 MB")
+                try:
+                    with Image.open(io.BytesIO(raw)) as img:
+                        if img.width * img.height > 16000000:
+                            abort(400, "照片分辨率过大")
+                        img.thumbnail((1800, 1800))
+                        buf = io.BytesIO()
+                        img.convert("RGB").save(buf, "JPEG", quality=88)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    abort(400, "照片解码失败")
+                photo_id = uuid4().hex
+                db.execute("INSERT INTO photos VALUES(?,?)", (photo_id, buf.getvalue()))
+                r["photo"] = photo_id
+            for field in (
+                "value",
+                "unit",
+                "time",
+                "range",
+                "stable_checked",
+                "verification",
+                "receipt",
+                "lims",
+            ):
+                value = form.get(field + str(i), r.get(field, "")).strip()
+                if value != r.get(field, "") and field in ("value", "unit", "time"):
+                    changed = True
+                    r["sop"] = False
+                r[field] = value
+            if r["unit"] not in ("g", "mg") or (
+                r["value"]
+                and not re.fullmatch(r"[+-]?[0-9]{1,8}(?:\.[0-9]{1,8})?", r["value"])
+            ):
+                abort(400, f"第 {i + 1} 行示值或单位无效")
+            if bool(r["value"]) != bool(r["time"]) or (
+                r["time"]
+                and (
+                    not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,3})?", r["time"])
+                    or float(r["time"]) > duration
+                )
+            ):
+                abort(400, f"第 {i + 1} 行视频秒数无效")
+        if changed and not reason:
+            abort(400, "修改示值、单位或时间须填写修正原因")
+        for field in (
+            "start",
+            "clean",
+            "level",
+            "internal",
+            "external",
+            "box",
+            "card",
+            "person",
+            "identity_reason",
+            "remark",
+            "extra",
+        ):
+            if field in form:
+                meta[field] = form[field].strip()
+        if meta.get("start"):
+            try:
+                dt = datetime.fromisoformat(meta["start"])
+                if not 1900 <= dt.year <= 2200:
+                    raise ValueError
+            except ValueError:
+                abort(400, "拍摄开始时间无效")
+        if "action_kind" in form and form["action_kind"]:
+            try:
+                t = float(form["action_time"])
+            except (ValueError, KeyError):
+                abort(400, "动作时间须为视频秒数")
+            if not 0 <= t <= duration or form["action_kind"] not in ACTIONS:
+                abort(400, "动作或时间无效")
+            meta.setdefault("actions", []).append([t, form["action_kind"]])
+        submitting = form.get("intent") == "submit"
+        meta["signed"] = g.user["code"] if submitting and form.get("signed") else ""
+        if submitting:
+            errors = problems(dict(rec, rows=dump(rows), meta=dump(meta)))
+            from .store import box_status
+
+            if not errors and not box_status(db, json.loads(rec["config"])):
+                errors.append("砝码盒停用或配置已失效")
+            if not any(
+                c["active"] and c["code"] == rec["device"] for c in latest_configs(db)
+            ):
+                errors.append("天平或砝码盒组合已停用")
+            if errors:
+                abort(400, "；".join(errors))
+            meta["signed_at"] = now()
+        push_event(
+            db,
+            rec,
+            "待复核" if submitting else "草稿",
+            meta,
+            rows,
+            "提交复核" if submitting else "保存草稿",
+            reason,
+        )
+    return redirect(url_for("show", key=key))
+
+
+@app.post("/records/<key>/claim")
+@allow("operator")
+def claim(key):
+    with transaction() as db:
+        rec = current(db, key)
+        if rec["owner"] or rec["state"] != "草稿":
+            abort(409, "只能认领升级前的无主草稿")
+        db.execute(
+            "UPDATE records SET owner=?,version=version+1 WHERE id=?",
+            (g.user["code"], key),
+        )
+        audit(db, g.user["code"], "认领旧草稿", key)
+    return redirect(url_for("show", key=key))
+
+
+@app.post("/records/<key>/review")
+@allow("reviewer")
+def review(key):
+    with transaction() as db:
+        rec = current(db, key)
+        if rec["state"] != "待复核" or rec["owner"] == g.user["code"]:
+            abort(409, "仅可复核其他人员已提交的记录")
+        meta = json.loads(rec["meta"])
+        opinion = request.form.get("opinion", "").strip()
+        decision = request.form.get("decision")
+        if decision not in ("确认", "退回") or not opinion:
+            abort(400, "请选择操作并填写复核意见")
+        if decision == "确认":
+            errors = problems(rec)
+            if errors:
+                abort(400, "；".join(errors))
+            page = confirmation(
+                f"确认锁定 {rec['device']} 的记录 {key}？锁定后只能建立更正版。复核意见：{opinion}"
+            )
+            if page:
+                return page
+            meta.update(reviewer=g.user["code"], reviewed_at=now(), opinion=opinion)
+        push_event(
+            db,
+            rec,
+            "已确认" if decision == "确认" else "已退回",
+            meta,
+            json.loads(rec["rows"]),
+            decision,
+            opinion,
+        )
+    return redirect(url_for("show", key=key))
+
+
+@app.post("/records/<key>/correct")
+@allow("operator")
+def correct(key):
+    with transaction() as db:
+        rec = current(db, key)
+        ownership(rec)
+        reason = request.form.get("reason", "").strip()
+        if rec["state"] != "已确认":
+            abort(409, "仅已确认记录可更正")
+        if not reason:
+            abort(400, "锁定记录更正须填写原因")
+        if db.execute("SELECT 1 FROM records WHERE parent=?", (key,)).fetchone():
+            abort(409, "已有更正版，请打开该版本")
+        page = confirmation(f"为记录 {key} 建立更正草稿？更正原因：{reason}")
+        if page:
+            return page
+        child = uuid4().hex
+        meta = json.loads(rec["meta"])
+        for field in ("signed", "signed_at", "reviewer", "reviewed_at", "opinion"):
+            meta.pop(field, None)
+        db.execute(
+            """INSERT INTO records(id,name,path,device,analysis,rows,history,version,owner,meta,config,template,parent)
+        VALUES(?,?,?,?,?,?,'[]',0,?,?,?,?,?)""",
+            (
+                child,
+                rec["name"],
+                rec["path"],
+                rec["device"],
+                rec["analysis"],
+                rec["rows"],
+                rec["owner"],
+                dump(meta),
+                rec["config"],
+                rec["template"],
+                key,
+            ),
+        )
+        audit(db, g.user["code"], "创建更正版", child, key + " " + reason)
+    return redirect(url_for("show", key=child))
+
+
+app.register_blueprint(management)
+app.register_blueprint(reports)
+
+if __name__ == "__main__":
+    from waitress import serve
+
+    serve(
+        app,
+        host=os.environ.get("BALANCE_HOST", "127.0.0.1"),
+        port=int(os.environ.get("BALANCE_PORT", "5127")),
+        threads=8,
+    )
