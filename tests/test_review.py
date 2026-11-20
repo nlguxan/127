@@ -83,13 +83,38 @@ class VideoReviewTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             from unittest.mock import patch
 
-            with patch.dict(app.config, DATA=Path(folder), TESTING=True):
+            with (
+                patch.dict(app.config, DATA=Path(folder), TESTING=True),
+                app.app_context(),
+            ):
                 client = app.test_client()
+                from review.security import create_user
+                from review.store import transaction
+
+                with transaction() as db:
+                    create_user(
+                        db, "JY001", "测试校验", "operator", "Test-Password-Only"
+                    )
+                client.get("/login")
+                with client.session_transaction() as sess:
+                    csrf = sess["_csrf"]
+                client.post(
+                    "/login",
+                    data={
+                        "_csrf": csrf,
+                        "code": "JY001",
+                        "password": "Test-Password-Only",
+                    },
+                )
+                client.get("/")
+                with client.session_transaction() as sess:
+                    csrf = sess["_csrf"]
                 for prefix, (device, values, units) in EXPECTED.items():
                     path = next(SAMPLES.glob(prefix + "*.mp4"))
                     with self.subTest(sample=prefix):
                         response = client.post(
-                            "/import", data={"device": device, "sample": path.name}
+                            "/import",
+                            data={"_csrf": csrf, "device": device, "sample": path.name},
                         )
                         self.assertEqual(response.status_code, 302)
                         url = response.location
@@ -98,6 +123,20 @@ class VideoReviewTest(unittest.TestCase):
                         rows = json.loads(rec["rows"])
                         self.assertEqual([r["value"] for r in rows], values)
                         self.assertEqual([r["unit"] for r in rows], units)
+                        analysis = json.loads(rec["analysis"])
+                        self.assertTrue(analysis["transitions"])
+                        self.assertTrue(
+                            any("放入" in event for _, event in analysis["events"])
+                        )
+                        if prefix == "13d9":
+                            self.assertTrue(
+                                any("R1" in event for _, event in analysis["events"])
+                            )
+                        cards = analysis["cards"]
+                        self.assertEqual(cards["card"], device)
+                        self.assertEqual(
+                            cards["person"], "JY002" if prefix == "63bb" else "JY001"
+                        )
                         self.assertTrue(
                             all(
                                 float(a["time"]) < float(b["time"])
@@ -116,7 +155,7 @@ class VideoReviewTest(unittest.TestCase):
                             for i, r in enumerate(rows)
                             for field in ("value", "time", "unit")
                         }
-                        form.update(version="0", value0="99.9999")
+                        form.update(_csrf=csrf, version="0", value0="99.9999")
                         self.assertEqual(
                             client.post(url + "/save", data=form).status_code, 400
                         )
@@ -139,6 +178,7 @@ class VideoReviewTest(unittest.TestCase):
                     "/import",
                     data={
                         "device": "F001",
+                        "_csrf": csrf,
                         "video": (io.BytesIO(b"broken"), "bad.mp4"),
                     },
                 )

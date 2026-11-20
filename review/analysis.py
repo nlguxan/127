@@ -20,11 +20,15 @@ def grams(value, unit):
 
 def judge(value, unit, nominal):
     mass = grams(value, unit)
-    tolerance = Decimal(nominal) * Decimal("0.0005")
+    nominal = Decimal(nominal)
+    tolerance = nominal * Decimal("0.0005")
     return abs(mass - nominal) <= tolerance
 
 
-def analyze(path, device):
+def analyze(path, device, weights=None, progress=None):
+    with open(path, "rb") as stream:
+        if stream.read(12)[4:8] != b"ftyp":
+            raise ValueError("无法识别 MP4 容器，请使用样例格式的视频")
     capture = cv2.VideoCapture(str(path))
     fps = capture.get(cv2.CAP_PROP_FPS)
     count = capture.get(cv2.CAP_PROP_FRAME_COUNT)
@@ -37,8 +41,13 @@ def analyze(path, device):
     ):
         capture.release()
         raise ValueError("无法解码视频，请选择完整的 MP4 文件")
+    codec = int(capture.get(cv2.CAP_PROP_FOURCC)).to_bytes(4, "little").lower()
+    if codec not in (b"h264", b"avc1"):
+        capture.release()
+        raise ValueError("当前验收格式为 H.264/AVC 编码的 MP4")
     step = max(1, round(fps / 5))
     samples = []
+    indicators = []
     reader = Reader()
     frame_index = 0
     try:
@@ -47,7 +56,11 @@ def analyze(path, device):
                 ok, frame = capture.retrieve()
                 if not ok:
                     raise ValueError("视频帧解码失败")
-                samples.append(reader.read(frame))
+                reading = reader.read(frame)
+                samples.append(reading)
+                indicators.append(reader.indicator(frame) if reading else None)
+                if progress:
+                    progress(min(100, frame_index * 100 / count))
             frame_index += 1
     finally:
         capture.release()
@@ -55,6 +68,7 @@ def analyze(path, device):
         raise ValueError("视频不完整，无法完成分析")
 
     intervals = []
+    transitions = []
     gaps = []
     offset = 0
     for reading, group in groupby(samples):
@@ -66,6 +80,11 @@ def analyze(path, device):
             if end - start >= 2:
                 gaps.append([round(start, 2), round(end, 2)])
             continue
+        if end - start < 2 and Decimal(reading[0]) != 0:
+            if transitions and start - transitions[-1][1] <= step / fps + 0.02:
+                transitions[-1][1] = round(end, 2)
+            else:
+                transitions.append([round(start, 2), round(end, 2)])
         if end - start < 2 or Decimal(reading[0]) == 0:
             continue
         value, unit = reading
@@ -80,7 +99,7 @@ def analyze(path, device):
             }
         )
     # 仅用接近空载的示值区分称量轮次，所有非零稳定片段仍可供人工选择。
-    threshold = Decimal(min(WEIGHTS[device])) / 100
+    threshold = min(Decimal(str(w)) for w in (weights or WEIGHTS[device])) / 100
     cycles = []
     current = []
     for i, reading in enumerate(samples):
@@ -103,7 +122,32 @@ def analyze(path, device):
         if eligible:
             confirmed = [n for n in eligible if intervals[n]["sop"]]
             selected.append((confirmed or eligible)[-1])
+    events = []
+    for cycle in cycles:
+        if cycle[-1] - cycle[0] >= 2:
+            events.extend(
+                [
+                    (round(cycle[0], 2), "放入砝码候选"),
+                    (round(cycle[-1], 2), "取出砝码候选"),
+                ]
+            )
+    last_marker = None
+    offset = 0
+    for marker, group in groupby(indicators):
+        size = sum(1 for _ in group)
+        if marker is not None and size * step / fps >= 1:
+            if last_marker is not None and marker != last_marker:
+                events.append(
+                    (
+                        round(offset * step / fps, 2),
+                        "量程标记 R1 出现" if marker else "量程标记 R1 消失",
+                    )
+                )
+            last_marker = marker
+        offset += size
     return {
+        "events": sorted(events),
+        "transitions": transitions,
         "intervals": intervals,
         "selected": selected,
         "gaps": gaps,

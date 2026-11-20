@@ -1,0 +1,158 @@
+* {
+  box-sizing:border-box}
+body {
+  margin:0;
+  background:#f3f6f6;
+  color:#20383d;
+  font:15px/1.55 "Microsoft YaHei",Arial,sans-serif}
+header {
+  background:#143c40;
+  color:white;
+  display:flex;
+  align-items:center;
+  gap:32px;
+  padding:14px max(3vw,20px);
+  flex-wrap:wrap}
+header a {
+  color:white;
+  text-decoration:none}
+.brand {
+  font-size:18px;
+  font-weight:700}
+nav {
+  display:flex;
+  gap:20px}
+header form {
+  margin-left:auto}
+main {
+  max-width:1440px;
+  margin:28px auto;
+  padding:0 3vw}
+section,details,.summary {
+  background:white;
+  border:1px solid #d3dddc;
+  border-radius:8px;
+  padding:18px;
+  margin-bottom:16px}
+h1 {
+  font-size:28px}
+h2 {
+  font-size:19px;
+  margin:0 0 14px}
+p {
+  overflow-wrap:anywhere}
+button,select,input {
+  font:inherit;
+  max-width:100%;
+  padding:6px 9px;
+  border:1px solid #afc4c5;
+  border-radius:4px;
+  background:white;
+  color:#213e41}
+button {
+  cursor:pointer;
+  color:#15534d}
+.primary {
+  background:#155e57;
+  color:white}
+a {
+  color:#13685e}
+button:disabled {
+  opacity:.65}
+label {
+  display:block;
+  font-size:14px;
+  margin:5px 0}
+label input:not([type=checkbox]),label select {
+  display:block;
+  width:100%;
+  margin-top:3px}
+.fields {
+  display:flex;
+  align-items:end;
+  flex-wrap:wrap;
+  gap:8px 16px}
+.fields label {
+  flex:1 1 140px}
+.fields button {
+  margin-bottom:5px}
+.scroll {
+  overflow:auto}
+table {
+  border-collapse:collapse;
+  width:100%;
+  font-variant-numeric:tabular-nums}
+td,th {
+  padding:8px;
+  text-align:left;
+  border-bottom:1px solid #e0e7e5}
+th {
+  background:#eff4f3;
+  font-size:13px;
+  white-space:nowrap}
+td input {
+  width:105px}
+fieldset {
+  padding:0;
+  border:0;
+  min-width:0}
+fieldset:disabled input,fieldset:disabled select {
+  color:#435859;
+  background:#f6f7f7}
+.warn {
+  color:#964714}
+.login {
+  max-width:400px;
+  margin:12vh auto}
+.login label {
+  margin:14px 0}
+.media {
+  display:grid;
+  grid-template-columns:minmax(250px,1fr) 2fr;
+  gap:24px}
+.media video {
+  width:100%;
+  height:315px;
+  background:#142526}
+.summary {
+  display:flex;
+  gap:40px}
+.summary strong {
+  display:block;
+  font-size:21px}
+.charts {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(255px,1fr));
+  gap:16px}
+.charts svg {
+  width:100%}
+small {
+  color:#4c6266}
+.warn,small {
+  display:block}
+summary {
+  cursor:pointer;
+  font-weight:600}
+details button {
+  margin:3px}
+.week td {
+  vertical-align:top;
+  min-width:150px}
+.week td p {
+  margin:4px 0}
+.screen-actions {
+  margin:10px 0}
+progress {
+  accent-color:#17675f}
+@media(max-width:760px) {
+  header {
+  gap:12px}
+.media {
+  grid-template-columns:1fr}
+.summary {
+  gap:15px}
+main {
+  padding:0 10px}
+.fields label {
+  min-width:120px}
+}

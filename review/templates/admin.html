@@ -1,0 +1,81 @@
+{% extends "base.html" %}{% block content %}<h1>系统管理</h1>
+<section>
+<h2>账号与角色</h2>
+<table>
+<tr>
+<th>账号</th>
+<th>姓名</th>
+<th>角色</th>
+<th>状态</th>
+</tr>{% for u in users %}<tr>
+<td>{{ u.code }}</td>
+<td>{{ u.name }}</td>
+<td>{{ roles[u.role] }}</td>
+<td>{{'启用' if u.active else '停用'}}</td>
+</tr>{% endfor %}</table>
+<form method="post" class="fields">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<label>新增或修改账号<input required name="code">
+</label>
+<label>姓名<input required name="name">
+</label>
+<label>角色<select name="role">{% for k,v in roles.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
+</label>
+<label>设置新密码<input type="password" name="password" placeholder="修改时可留空">
+</label>
+<label>
+<input type="checkbox" name="active" checked> 启用</label>
+<button>保存账号</button>
+</form>
+</section>
+<section>
+<h2>系统参数</h2>
+<form method="post" class="fields">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<input type="hidden" name="kind" value="settings">{% for k,t in [('timeout','会话超时（分钟）'),('confidence','识别卡置信度'),('unstable','无稳定读数超时（秒）')] %}<label>{{ t }}<input required name="{{ k }}" value="{{ settings[k] }}">
+</label>{% endfor %}<button>保存参数</button>
+</form>
+</section>
+<section>
+<h2>备份与恢复</h2>
+<form method="post" action="/backup">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<button>下载完整备份</button>
+</form>
+<form class="screen-actions" method="post" action="/rehearsal">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<button>执行备份恢复演练</button>
+</form>
+<p>演练会在临时目录恢复并检查数据，结果写入操作日志。正式恢复步骤见运行手册。</p>
+<form class="fields" method="post">
+<input type="hidden" name="_csrf" value="{{ csrf() }}">
+<input type="hidden" name="kind" value="medium">
+<label>离线介质编号<input name="medium" required>
+</label>
+<label>操作<select name="event">
+<option>接入</option>
+<option>归还</option>
+</select>
+</label>
+<button>登记介质</button>
+</form>
+</section>
+<section>
+<h2>操作日志</h2>
+<form>
+<input name="log"
+                                   placeholder="账号、动作或对象"
+                                   value="{{ request.args.get('log', '') }}">
+<button>搜索</button>
+</form>{% set page = request.args.get('page',1)|int %}<p>{% if page>1 %}<a href="{{ url_for('manage.admin',log=request.args.get('log',''),page=page-1) }}">上一页</a>{% endif %}　页 {{ page }}　{% if logs|length==100 %}<a href="{{ url_for('manage.admin',log=request.args.get('log',''),page=page+1) }}">下一页</a>{% endif %}</p>
+<div class="scroll">
+<table>
+<tr>
+<th>时间</th>
+<th>账号</th>
+<th>动作</th>
+<th>对象</th>
+<th>说明</th>
+</tr>{% for log in logs %}<tr>{% for k in ['at','actor','action','target','detail'] %}<td>{{ log[k] }}</td>{% endfor %}</tr>{% endfor %}</table>
+</div>
+</section>{% endblock %}

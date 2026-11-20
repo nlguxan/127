@@ -1,12 +1,159 @@
-{% extends "base.html" %}{% block content %}
-<h1>{{rec.device}} · 九次称量核对</h1><p>{{rec.name}}　·　{{result.duration}} 秒　·　核对草稿</p>
-{% if result.selected|length != 9 %}<p class="warn">检测到 {{result.selected|length}} 轮候选称量。请对照视频逐行填写，避免按错误顺序分组。</p>{% endif %}
-<div class="grid"><section><video controls preload="metadata" id="film" src="{{url_for('video',key=rec.id)}}"></video><p>定位后可播放前后几秒，核对屏幕示值、符号、单位和稳定时间。</p></section>
-<section class="scroll"><form method="post" action="{{url_for('save',key=rec.id)}}"><input type="hidden" name="version" value="{{rec.version}}">
-<table><tr><th>砝码 / 次序</th><th>视频秒数</th><th>原始示值</th><th>单位</th><th>换算 g / 限值判定</th><th>连续读数</th></tr>
-{% for r in rows %}{% set i=loop.index0 %}<tr><td>{{r.nominal}} g · {{i%3+1}}</td><td><input aria-label="视频秒数" name="time{{i}}" value="{{r.time}}"> <button type="button" onclick="go(this.previousElementSibling.value)">定位</button></td><td><input aria-label="示值" name="value{{i}}" value="{{r.value}}"></td><td><select aria-label="单位" name="unit{{i}}">{% for u in ['g','mg'] %}<option {% if r.unit==u %}selected{% endif %}>{{u}}</option>{% endfor %}</select></td><td>{% if r.value %}{{r.mass}} / {{'合格' if r.passed else '超限'}}{% else %}待填{% endif %}</td><td>{{'满 3 秒' if r.sop else '待核实'}}{% if r.check_range %}<br><span class="warn">请核对 40 g 量程及 0.01 mg 分度值</span>{% endif %}</td></tr>{% endfor %}</table>
-<label>修正原因　<input name="reason" placeholder="如：对照原片修正末位数字"></label><button class="primary">保存核对草稿</button></form></section></div>
-<details><summary>稳定读数片段（{{result.intervals|length}}）</summary><p>显示持续至少 2 秒的非零候选，含近零漂移。</p>{% for r in result.intervals %}<p><button onclick="go({{r.start}})">{{r.start}}–{{r.end}} 秒</button>　{{r.value}} {{r.unit}}　{{'满 3 秒' if r.sop else '不足 3 秒'}}</p>{% endfor %}</details>
-<details><summary>连续未读出示值的片段（{{result.gaps|length}}）</summary>{% for a,b in result.gaps %}<button onclick="go({{a}})">{{a}}–{{b}} 秒</button> {% endfor %}</details>
-<details><summary>修正记录（{{history|length}}）</summary>{% for event in history %}<p>{{event.at}}　{{event.reason}}</p>{% for c in event.changes %}<p>第 {{c.row}} 行　{{c.before.time}} 秒 {{c.before.value}} {{c.before.unit}} → {{c.after.time}} 秒 {{c.after.value}} {{c.after.unit}}</p>{% endfor %}{% endfor %}</details>
-<script>function go(t){if(t==='')return;const v=document.querySelector('#film');v.pause();v.currentTime=Number(t);v.scrollIntoView({block:'nearest'})}</script>{% endblock %}
+{% extends "base.html" %}
+{% block content %}
+    {% macro hidden() %}
+        <input type="hidden"
+               name="_csrf"
+               value="{{ csrf() }}">
+<input type="hidden"
+            name="version"
+            value="{{ rec.version }}">
+    {% endmacro %}
+    <h1>{{ rec.device }} · {{ d.tpl.title }}</h1>
+<p>{{ rec.state }}　/　校验人 {{ rec.owner or '待认领' }}　/　{{ rec.name }}　/　{{ result.duration }} 秒{% if d.meta.size %}　/　{{ (d.meta.size/1048576)|round(1) }} MB{% endif %}</p>
+    {% if rec.parent %}<p>更正来源　<a href="/records/{{ rec.parent }}">{{ rec.parent }}</a>
+</p>{% endif %}
+    {% if not rec.owner and g.user.role=="operator" %}<form method="post"
+            action="/records/{{ rec.id }}/claim">{{ hidden() }}<button>认领历史草稿</button>
+</form>{% endif %}
+    <div class="summary">
+<div>九次测量<strong>{{ d.overall }}</strong>
+</div>
+<div>当天使用状态<strong>{{ d.release }}</strong>
+</div>
+<div>记录版本<strong>{{ rec.version }}</strong>
+</div>
+</div>
+<section class="media">
+<video id="film"
+               src="/records/{{ rec.id }}/video"
+               controls
+               preload="metadata">
+</video>
+<div>
+<h2>原片与设备</h2>
+<p>{{ d.cfg.department }}　{{ d.cfg.uid }}　配置 v{{ d.cfg.revision }}</p>
+<p>量程 {{ d.cfg.ranges|join(" / ") }} g　分度值 {{ d.cfg.divisions|join(" / ") }} mg</p>
+<p>{{ d.cfg.manufacturer }} {{ d.cfg.model }}　{{ d.cfg.serial }} {{ d.cfg.firmware }}</p>
+<p>
+                片头人员卡　{{ result.get('cards', {}).get('person','未识别') }}
+                <br>
+                片头天平卡　{{ result.get('cards', {}).get('card','未识别') }}
+            </p>
+        {% if d.meta.get("actions") %}<p>操作标记　{% for t,a in d.meta.actions %}<button onclick="go({{ t }})">{{ a }} {{ t }}s</button> {% endfor %}</p>{% endif %}</div>
+</section>
+        {% if errors %}<details>
+<summary>待处理事项（{{ errors|length }}）</summary>{% for err in errors %}<p>{{ err }} {% if err.startswith("第 ") %}<a href="#row{{ err.split()[1] }}" onclick="const t=document.querySelector('[name=time{{err.split()[1]|int-1}}]');if(t?.value)document.querySelector('#film').currentTime=Number(t.value)">定位测量行与视频</a>{% endif %}</p>{% endfor %}</details>{% endif %}
+        <form action="/records/{{ rec.id }}/save"
+              method="post"
+              enctype="multipart/form-data">{{ hidden() }}<fieldset {% if not editable %}disabled{% endif %}>
+<section>
+<h2>校验信息</h2>
+<div class="fields">
+            {% for k,t in [('start','视频拍摄开始时间'),('person','核对人员编号'),('card','核对天平编号'),('box','核对砝码盒编号'),('identity_reason','识别卡人工核对依据')] %}<label>{{ t }}<input name="{{ k }}"
+            type="{{'datetime-local' if k=='start' else 'text'}}"
+            step="1"
+            value="{{ d.meta.get(k,'') }}"
+            placeholder="{{ d.cfg.box if k=='box' else '' }}">
+</label>{% endfor %}
+            {% for k,t in [('clean','清洁通过'),('level','水平调节通过'),('internal','内部校正通过'),('external','外部校正通过')] %}<label>{{ t }}<select name="{{ k }}">
+<option value="">请选择</option>{% for v in (['是','否','NA'] if k=='internal' else ['是','否']) %}<option {% if d.meta.get(k)==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+</label>{% endfor %}
+            <label>{{ d.tpl.note_label }}<input name="remark" value="{{ d.meta.get('remark', '无') }}">
+</label>{% if d.tpl.extra %}<label>{{ d.tpl.extra }}<input name="extra" value="{{ d.meta.get('extra', '') }}">
+</label>{% endif %}</div>
+</section>
+<section>
+<h2>九次称量</h2>
+<div class="scroll">
+<table>
+<tr>
+<th>次序 / 标称</th>
+<th>拍摄时刻 / 秒数</th>
+<th>原始示值 / 单位</th>
+<th>实用量程 g</th>
+<th>换算 g / 判定</th>
+<th>稳定与量程核实</th>
+<th>辅助证据</th>
+</tr>
+                {% for r in d.rows %}{% set i = loop.index0 %}<tr id="row{{ i+1 }}">
+<td>{{ i+1 }} · {{ r.nominal }} g</td>
+<td>{{ r.clock or '待核对' }}<br>
+<input name="time{{ i }}" value="{{ r.time }}" aria-label="视频秒数">
+</td>
+<td>
+<input name="value{{ i }}" value="{{ r.value }}" aria-label="原始示值">
+<select name="unit{{ i }}">{% for u in ['g','mg'] %}<option {% if u==r.unit %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
+</td>
+<td>
+<select name="range{{ i }}">
+<option value="">待核对</option>{% for n in d.cfg.ranges %}<option {% if r.range==n %}selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+</td>
+<td>{{ r.mass if r.value else '—' }}　{{('合格' if r.passed else '不合格') if r.value else '待填'}}<br>
+<small>{{ r.limits|join("～") }}</small>
+</td>
+<td>{{'稳定满 3 秒' if r.sop else '稳定性待核实'}}{% if r.check_range %} · 分度值待核实{% endif %}<br>
+<input name="verification{{ i }}"
+            value="{{ r.verification }}"
+            placeholder="核实依据">
+<select name="stable_checked{{ i }}" aria-label="人工核对稳定时间">
+<option value="">待人工确认</option>
+<option value="满3秒" {{'selected' if r.stable_checked=='满3秒'}}>回看确认满 3 秒</option>
+</select>
+</td>
+<td>
+<input name="receipt{{ i }}" value="{{ r.receipt }}" placeholder="小票编号">{% if r.photo %}<a href="/records/{{ rec.id }}/photo/{{ i }}" target="_blank">查看照片</a>{% endif %}{% if editable %}<input type="file" accept="image/*" name="photo{{ i }}" aria-label="上传小票照片">{% endif %}<input name="lims{{ i }}" value="{{ r.lims }}" placeholder="LIMS 来源">
+</td>
+</tr>{% endfor %}</table>
+</div>
+</section>
+            {% if editable %}<section>
+<h2>保存与提交</h2>
+<div class="fields">
+<label>补记动作<select name="action_kind">
+<option value="">无</option>{% for a in actions %}<option>{{ a }}</option>{% endfor %}</select>
+</label>
+<label>动作在视频中的秒数<input name="action_time" id="actiontime">
+</label>
+<button type="button"
+            onclick="document.querySelector('#actiontime').value=document.querySelector('#film').currentTime.toFixed(2)">取播放位置</button>
+<label>修正原因<input name="reason">
+</label>
+</div>
+<label>
+<input type="checkbox" name="signed"> 我已对照原片核对，使用当前账号电子确认</label>
+<button name="intent" value="save">保存草稿</button>
+<button class="primary" name="intent" value="submit">提交复核</button>
+</section>{% endif %}</fieldset>
+</form>
+<section>
+<h2>回看测量</h2>{% for r in d.rows if r.time %}<button onclick="go({{ r.time|float }})">第 {{ loop.index }} 次 · {{ r.time }} 秒</button> {% endfor %}</section>
+            {% if rec.state=="待复核" and g.user.role=="reviewer" %}<section>
+<h2>复核意见</h2>
+<form method="post" action="/records/{{ rec.id }}/review">{{ hidden() }}<label>意见<input required name="opinion">
+</label>
+<button name="decision" value="退回">退回修正</button>
+<button class="primary" name="decision" value="确认">电子确认并锁定</button>
+</form>
+</section>{% endif %}
+            {% if rec.state=="已确认" %}<section>
+<p>校验电子确认　{{ d.meta.signed }}　{{ d.meta.signed_at }}<br>复核电子确认　{{ d.meta.reviewer }}　{{ d.meta.reviewed_at }}　{{ d.meta.opinion }}</p>{% if g.user.role=="reviewer" %}<a href="/records/{{ rec.id }}/pdf">下载正式 PDF</a>
+<a href="/records/{{rec.id}}/pdf?preview=1" target="_blank">预览 PDF</a>{% elif rec.owner==g.user.code %}<form method="post" action="/records/{{ rec.id }}/correct">{{ hidden() }}<label>更正原因<input name="reason" required>
+</label>
+<button>建立更正草稿</button>
+</form>{% endif %}</section>{% endif %}
+            <details>
+<summary>识别片段与异常位置</summary>{% for r in result.intervals %}<button onclick="go({{ r.start }})">{{ r.start }}–{{ r.end }} 秒　{{ r.value }} {{ r.unit }}</button> {% endfor %}<p>动作与量程候选位置</p>{% for t,a in result.get("events",[]) %}<button onclick="go({{ t }})">{{ a }} {{ t }} 秒</button> {% endfor %}<p>短时变化，未选作稳定示值</p>{% for a,b in result.get("transitions",[]) %}<button onclick="go({{ a }})">{{ a }}–{{ b }} 秒</button> {% endfor %}<p>无有效读数</p>{% for a,b in result.gaps %}<button onclick="go({{ a }})">{{ a }}–{{ b }} 秒{{ ' · 超时' if b-a>=result.get('unstable', 10) else ''}}</button> {% endfor %}</details>
+            {% if g.user.role=="reviewer" and rec.state!="已确认" %}<p>
+<button disabled>下载正式 PDF</button>　完成复核并锁定后可导出。</p>{% endif %}<details>
+<summary>操作与修正历史（{{ history|length }}）</summary>{% for e in history %}<p>{{ e.at }}　{{ e.actor }}　{{ e.action }}　{{ e.reason }}</p>{% for c in e.changes %}<p>第 {{ c.row }} 行　{{ c.before.value }} {{ c.before.unit }}（{{ c.before.time }} 秒）→ {{ c.after.value }} {{ c.after.unit }}（{{ c.after.time }} 秒）</p>{% endfor %}{% endfor %}</details>
+            <script>
+                function go(t) {
+                    const v = document.querySelector('#film');
+                    v.pause();
+                    v.currentTime = Number(t);
+                    v.scrollIntoView({
+                        block: 'center'
+                    })
+                }
+            </script>
+{% endblock %}

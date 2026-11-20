@@ -150,8 +150,18 @@ def color_read(frame, alphabet):
 
 class Reader:
     def __init__(self):
+        marker = Path(__file__).with_name("range-indicator.png").read_bytes()
+        self.range_marker = cv2.imdecode(
+            np.frombuffer(marker, np.uint8), cv2.IMREAD_GRAYSCALE
+        )
         with np.load(Path(__file__).with_name("glyphs.npz")) as data:
             self.alphabet = dict(data)
+
+    def indicator(self, frame):
+        frame = cv2.resize(frame, (544, 960))
+        area = cv2.cvtColor(frame[695:742, 140:225], cv2.COLOR_BGR2GRAY)
+        score = cv2.matchTemplate(area, self.range_marker, cv2.TM_CCOEFF_NORMED).max()
+        return bool(score >= 0.7)
 
     def read(self, frame):
         frame = cv2.resize(frame, (544, 960))
