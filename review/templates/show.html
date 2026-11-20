@@ -126,7 +126,7 @@
 </section>{% endif %}</fieldset>
 </form>
 <section>
-<h2>回看测量</h2>{% for r in d.rows if r.time %}<button onclick="go({{ r.time|float }})">第 {{ loop.index }} 次 · {{ r.time }} 秒</button> {% endfor %}</section>
+<h2>回看测量</h2>{% for r in d.rows %}{% if r.time %}<button onclick="go({{ r.time|float }})">第 {{ loop.index }} 次 · {{ r.time }} 秒</button> {% endif %}{% endfor %}</section>
             {% if rec.state=="待复核" and g.user.role=="reviewer" %}<section>
 <h2>复核意见</h2>
 <form method="post" action="/records/{{ rec.id }}/review">{{ hidden() }}<label>意见<input required name="opinion">

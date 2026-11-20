@@ -108,6 +108,7 @@ def database():
 def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS records
                (id TEXT PRIMARY KEY,name TEXT,path TEXT,device TEXT,analysis TEXT,rows TEXT,history TEXT,version INTEGER)""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(records)")}
     for col, default in [
         ("owner", ""),
         ("state", "草稿"),
@@ -116,6 +117,8 @@ def initialize(db):
         ("template", "{}"),
         ("parent", ""),
     ]:
+        if col in columns:
+            continue
         db.execute(
             f"ALTER TABLE records ADD COLUMN {col} TEXT NOT NULL DEFAULT '{default}'"
         )
@@ -135,9 +138,13 @@ def initialize(db):
         body = dump(seed_config(code))
         db.execute("INSERT INTO configs VALUES(?,1,?)", (code, body))
         db.execute(
-            "UPDATE records SET config=?,template=? WHERE device=?",
-            (body, dump(DEFAULT_TEMPLATE), code),
+            "UPDATE records SET config=? WHERE device=? AND (config IS NULL OR trim(config) IN ('','{}'))",
+            (body, code),
         )
+    db.execute(
+        "UPDATE records SET template=? WHERE template IS NULL OR trim(template) IN ('','{}')",
+        (dump(DEFAULT_TEMPLATE),),
+    )
     db.execute("INSERT INTO settings VALUES('timeout','30')")
     db.execute("INSERT INTO settings VALUES('confidence','0.8')")
     db.execute("INSERT INTO settings VALUES('unstable','10')")

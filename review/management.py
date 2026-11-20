@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from flask import Blueprint, abort, g, redirect, render_template, request
 from werkzeug.security import generate_password_hash
 
-from .security import ROLES, allow, create_user
+from .security import ROLES, allow, confirmation, create_user
 from .store import audit, database, dump, latest_configs, limits, now, transaction
 
 management = Blueprint("manage", __name__)
@@ -42,48 +42,57 @@ def admin():
                 audit(db, g.user["code"], "修改系统参数")
             else:
                 code = f.get("code", "").strip()
-                name = f.get("name", "").strip()
-                role = f.get("role")
-                pwd = f.get("password", "")
-                active = int(f.get("active") == "on")
-                if (
-                    not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code)
-                    or not name
-                    or role not in ROLES
-                ):
-                    abort(400, "请核对账号、姓名及角色")
+                kind = f.get("kind")
                 old = db.execute("SELECT * FROM users WHERE code=?", (code,)).fetchone()
-                if code == g.user["code"] and (not active or role != "admin"):
-                    abort(400, "当前管理员须保持启用")
-                if pwd and len(pwd) < 10:
+                if kind not in ("create", "profile", "password"):
+                    abort(400, "请选择账号操作")
+                if kind == "create" and old:
+                    abort(409, "账号已存在")
+                if kind != "create" and not old:
+                    abort(404, "账号不存在")
+                if kind in ("password", "create") and len(f.get("password", "")) < 10:
                     abort(400, "密码至少 10 位")
-                if old:
+                if kind == "password":
                     db.execute(
-                        "UPDATE users SET name=?,role=?,active=?,password=?,epoch=epoch+1 WHERE code=?",
-                        (
-                            name,
-                            role,
-                            active,
-                            generate_password_hash(pwd) if pwd else old["password"],
-                            code,
-                        ),
+                        "UPDATE users SET password=?,epoch=epoch+1 WHERE code=?",
+                        (generate_password_hash(f["password"]), code),
                     )
+                    audit(db, g.user["code"], "重置密码", code)
                 else:
-                    if not pwd:
-                        abort(400, "新账号须设置初始密码")
-                    create_user(db, code, name, role, pwd)
-                    db.execute("UPDATE users SET active=? WHERE code=?", (active, code))
-                audit(
-                    db,
-                    g.user["code"],
-                    "维护账号",
-                    code,
-                    role + " " + ("启用" if active else "停用"),
-                )
+                    name = f.get("name", "").strip()
+                    role = f.get("role")
+                    active = int(f.get("active") == "on")
+                    if (
+                        not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code)
+                        or not name
+                        or role not in ROLES
+                    ):
+                        abort(400, "请核对账号、姓名及角色")
+                    if code == g.user["code"] and (not active or role != "admin"):
+                        abort(400, "当前管理员须保持启用")
+                    if kind == "create":
+                        create_user(db, code, name, role, f["password"])
+                        db.execute(
+                            "UPDATE users SET active=? WHERE code=?", (active, code)
+                        )
+                    else:
+                        if str(old["epoch"]) != f.get("epoch"):
+                            abort(409, "账号已更新，请刷新")
+                        db.execute(
+                            "UPDATE users SET name=?,role=?,active=?,epoch=epoch+1 WHERE code=?",
+                            (name, role, active, code),
+                        )
+                    audit(
+                        db,
+                        g.user["code"],
+                        "新增账号" if kind == "create" else "维护账号",
+                        code,
+                        role + " " + ("启用" if active else "停用"),
+                    )
         return redirect("/admin")
     with closing(database()) as db:
         users = db.execute(
-            "SELECT code,name,active,role FROM users ORDER BY code"
+            "SELECT code,name,active,role,epoch FROM users ORDER BY code"
         ).fetchall()
         settings = dict(
             db.execute("SELECT name,value FROM settings WHERE name!='session_key'")
@@ -128,6 +137,10 @@ def config():
                 ).fetchone()[0]
                 if str(ver) != f.get("version"):
                     abort(409, "盒号或版本已变化")
+                if ver and f.get("active") != "on":
+                    page = confirmation(f"确认将砝码盒 {code} 保存为停用状态？")
+                    if page:
+                        return page
                 body = dict(
                     code=code,
                     weights=weights,
@@ -196,6 +209,8 @@ def config():
                         or len(cfg["ranges"]) != len(cfg["divisions"])
                     ):
                         raise ValueError("须配置三种砝码和一至两个量程")
+                    if len(set(map(Decimal, cfg["ranges"]))) != len(cfg["ranges"]):
+                        raise ValueError("各量程上限必须不同")
                     if any(
                         not 0 <= i < len(cfg["ranges"])
                         or Decimal(w) > Decimal(cfg["ranges"][i])
@@ -224,6 +239,10 @@ def config():
                 revision = old["revision"] if old else 0
                 if f.get("version") != str(revision):
                     abort(409, "设备版本已变化，请刷新")
+                if old and f.get("active") != "on":
+                    page = confirmation(f"确认将设备 {cfg['code']} 保存为停用状态？")
+                    if page:
+                        return page
                 cfg.update(
                     active=f.get("active") == "on",
                     revision=revision + 1,

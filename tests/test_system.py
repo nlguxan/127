@@ -88,10 +88,20 @@ class SystemTest(unittest.TestCase):
         client.get("/", follow_redirects=True)
         return client
 
-    def post(self, client, url, **values):
+    def post(self, client, url, *, confirm=True, **values):
         with client.session_transaction() as sess:
             csrf = sess["_csrf"]
-        return client.post(url, data={"_csrf": csrf, **values})
+        form = {"_csrf": csrf, **values}
+        response = client.post(url, data=form)
+        if confirm and response.status_code == 200 and response.mimetype == "text/html":
+            import re
+
+            challenge = re.search(
+                r'name="confirmation" value="([^"]+)"', response.get_data(as_text=True)
+            )
+            if challenge:
+                return client.post(url, data={**form, "confirmation": challenge[1]})
+        return response
 
     def edit(self, **kwargs):
         kwargs.setdefault("version", str(record("test")["version"]))
@@ -108,7 +118,13 @@ class SystemTest(unittest.TestCase):
         self.assertEqual(self.reviewer.get("/config").status_code, 200)
         self.assertEqual(
             self.post(
-                self.admin, "/admin", code="JY001", name="一", role="operator"
+                self.admin,
+                "/admin",
+                kind="profile",
+                epoch="0",
+                code="JY001",
+                name="一",
+                role="operator",
             ).status_code,
             302,
         )
@@ -128,6 +144,16 @@ class SystemTest(unittest.TestCase):
         )
         self.assertEqual(self.post(self.reviewer, "/config", **form).status_code, 302)
         self.assertEqual(self.post(self.reviewer, "/config", **form).status_code, 409)
+        disable = dict(form, version="2", active="off")
+        preview = self.post(self.reviewer, "/config", confirm=False, **disable)
+        self.assertIn("再次确认操作", preview.get_data(as_text=True))
+        with closing(database()) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT max(revision) FROM configs WHERE code='F002'"
+                ).fetchone()[0],
+                2,
+            )
         self.assertEqual(
             self.post(
                 self.reviewer,
@@ -157,6 +183,16 @@ class SystemTest(unittest.TestCase):
             )
 
     def test_box_lifecycle_and_audit(self):
+        form = dict(kind="box", code="FM2512920", weights="200,50,10", version="1")
+        first = self.post(self.reviewer, "/config", confirm=False, **form)
+        self.assertIn("再次确认操作", first.get_data(as_text=True))
+        with closing(database()) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT max(revision) FROM boxes WHERE code=?", (form["code"],)
+                ).fetchone()[0],
+                1,
+            )
         self.assertEqual(
             self.post(
                 self.reviewer,
@@ -315,3 +351,177 @@ class SystemTest(unittest.TestCase):
                 db.execute("SELECT pdf FROM archives WHERE id='test'").fetchone()[0],
             )
             self.assertEqual(json.loads(record("test")["meta"])["reviewer"], "FH001")
+
+    def test_password_and_profile_are_separate(self):
+        with transaction() as db:
+            db.execute("UPDATE users SET active=0 WHERE code='JY001'")
+        self.assertEqual(
+            self.post(
+                self.admin,
+                "/admin",
+                kind="password",
+                code="JY001",
+                password="新口令test12345",
+            ).status_code,
+            302,
+        )
+        self.assertEqual(
+            self.post(
+                self.admin,
+                "/admin",
+                kind="password",
+                code="JY010",
+                password="新口令test12345",
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.post(
+                self.admin,
+                "/admin",
+                kind="create",
+                code="JY001",
+                name="重名",
+                role="operator",
+                password="重复test12345",
+            ).status_code,
+            409,
+        )
+        with closing(database()) as db:
+            u = db.execute("SELECT * FROM users WHERE code='JY001'").fetchone()
+            self.assertEqual(
+                (u["name"], u["role"], u["active"]), ("JY001", "operator", 0)
+            )
+            from werkzeug.security import check_password_hash
+
+            self.assertTrue(check_password_hash(u["password"], "新口令test12345"))
+            self.assertIsNone(
+                db.execute("SELECT 1 FROM users WHERE code='JY010'").fetchone()
+            )
+
+    def test_repeat_ranges_and_incomplete_draft(self):
+        c = seed_config("F002")
+        form = {k: v for k, v in c.items() if isinstance(v, str)}
+        form.update(
+            weights="100,20,2",
+            ranges="120,120.00",
+            divisions="0.1,0.01",
+            groups="1,2,2",
+            version="1",
+            active="on",
+        )
+        self.assertIn(
+            "各量程上限必须不同",
+            self.post(self.reviewer, "/config", **form).get_data(as_text=True),
+        )
+        self.assertEqual(
+            self.post(
+                self.operator, self.url + "/correct", version="0", reason="已填写"
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.edit(value2="", time2="", reason="待核对").status_code, 302
+        )
+        page = self.operator.get(self.url).get_data(as_text=True)
+        self.assertIn("第 4 次 · 35 秒", page)
+        self.assertNotIn("第 3 次 · 35 秒", page)
+
+    def test_second_confirmation_and_exports(self):
+        from io import BytesIO
+        from urllib.parse import unquote
+
+        from openpyxl import load_workbook
+
+        self.edit(intent="submit", signed="on")
+        response = self.decision("确认", opinion="检查", confirm=False)
+        self.assertIn("再次确认操作", response.get_data(as_text=True))
+        self.assertEqual(record("test")["state"], "待复核")
+        self.assertEqual(self.decision("确认", opinion="检查").status_code, 302)
+        self.assertEqual(
+            self.post(
+                self.operator,
+                self.url + "/correct",
+                version=str(record("test")["version"]),
+                reason="检查",
+                confirm=False,
+            ).status_code,
+            200,
+        )
+        with closing(database()) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM records").fetchone()[0], 1
+            )
+        pdf = self.reviewer.get(self.url + "/pdf")
+        self.assertIn("校验记录_test.pdf", unquote(pdf.headers["Content-Disposition"]))
+        week = self.reviewer.get("/reports?device=F001&week=2026-11-18&format=pdf")
+        self.assertIn(
+            "F001_2026-11-16.pdf", unquote(week.headers["Content-Disposition"])
+        )
+        xlsx = self.reviewer.get("/excel?from=2026-11-16&to=2026-11-16")
+        book = load_workbook(BytesIO(xlsx.data))
+        rows = list(book.active.values)
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(
+            rows[1][:7], ("test", "F001", "2026-11-16 09:00", 1, "200", "200", "g")
+        )
+        self.assertEqual(self.operator.get("/excel").status_code, 403)
+        self.assertEqual(self.reviewer.get("/excel?from=2035-01-01").status_code, 404)
+        with transaction() as db:
+            db.execute("""INSERT INTO records SELECT 'second',name,path,device,analysis,rows,history,version,owner,state,
+                       json_set(meta,'$.start','2026-11-17T10:00'),config,template,parent FROM records WHERE id='test'""")
+        batch = self.reviewer.get("/pdf")
+        self.assertIn(
+            "2026-11-16至2026-11-17_2条.pdf",
+            unquote(batch.headers["Content-Disposition"]),
+        )
+
+    def test_legacy_upgrade(self):
+        import sqlite3
+
+        legacy = self.folder / "legacy"
+        legacy.mkdir()
+        with closing(sqlite3.connect(legacy / "reviews.sqlite")) as db:
+            db.execute(
+                "CREATE TABLE records(id TEXT PRIMARY KEY,name TEXT,path TEXT,device TEXT,analysis TEXT,rows TEXT,history TEXT,version INTEGER)"
+            )
+            for device in ["F001", "F002", "F003"]:
+                db.execute(
+                    "INSERT INTO records VALUES(?,?,?,?,?,?,?,0)",
+                    (
+                        device,
+                        "video",
+                        "sample",
+                        device,
+                        '{"duration":12}',
+                        dump([dict(value="1", unit="g", time="1", sop=True)] * 9),
+                        "[]",
+                    ),
+                )
+            db.execute("ALTER TABLE records ADD COLUMN config TEXT")
+            db.execute("ALTER TABLE records ADD COLUMN template TEXT")
+            snapshot = dump(dict(seed_config("F001"), revision=7))
+            template = dump(dict(DEFAULT_TEMPLATE, revision=4))
+            db.execute(
+                "UPDATE records SET config=?, template=? WHERE id='F001'",
+                (snapshot, template),
+            )
+            db.commit()
+        with patch.dict(app.config, DATA=legacy), transaction() as db:
+            kept = db.execute(
+                "SELECT config, template FROM records WHERE id='F001'"
+            ).fetchone()
+            self.assertEqual(tuple(kept), (snapshot, template))
+            for code in ("F001", "F002", "F003"):
+                d = details(
+                    db.execute("SELECT * FROM records WHERE id=?", (code,)).fetchone()
+                )
+                self.assertEqual(d["overall"] == "配置缺失", code == "F003")
+                self.assertEqual(d["tpl"]["revision"], 4 if code == "F001" else 1)
+            create_user(db, "JY001", "测试", "operator", "仅供测试test1234")
+        with patch.dict(app.config, DATA=legacy):
+            client = self.login("JY001")
+            self.assertIn(
+                "历史记录缺少配置", client.get("/records/F003").get_data(as_text=True)
+            )
+            self.assertEqual(client.get("/?result=配置缺失").status_code, 200)

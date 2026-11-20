@@ -5,3 +5,5 @@ rapidocr-onnxruntime==1.4.4
 onnxruntime==1.23.2
 reportlab==4.5.1
 waitress==3.0.2
+Pillow==12.3.0
+openpyxl==3.1.5

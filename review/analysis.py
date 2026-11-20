@@ -41,8 +41,12 @@ def analyze(path, device, weights=None, progress=None):
     ):
         capture.release()
         raise ValueError("无法解码视频，请选择完整的 MP4 文件")
-    codec = int(capture.get(cv2.CAP_PROP_FOURCC)).to_bytes(4, "little").lower()
-    if codec not in (b"h264", b"avc1"):
+    fourcc = capture.get(cv2.CAP_PROP_FOURCC)
+    if (
+        not isfinite(fourcc)
+        or not 0 <= fourcc <= 0xFFFFFFFF
+        or int(fourcc).to_bytes(4, "little").lower() not in (b"h264", b"avc1")
+    ):
         capture.release()
         raise ValueError("当前验收格式为 H.264/AVC 编码的 MP4")
     step = max(1, round(fps / 5))

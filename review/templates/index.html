@@ -79,7 +79,7 @@
 </form>
     {% if g.user.role=="reviewer" %}<p>
 <a href="/?state=待复核">打开待复核队列</a>
-<a href="{{ url_for('reports.export',**request.args.to_dict()) }}">导出筛选范围内已确认记录（PDF）</a>
+<a href="{{ url_for('reports.export',**request.args.to_dict()) }}">导出筛选范围内已确认记录（PDF）</a>　<a href="{{ url_for('reports.excel',**request.args.to_dict()) }}">下载演示 Excel</a>
 </p>{% endif %}
     <div class="scroll">
 <table>

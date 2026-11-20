@@ -12,8 +12,20 @@ STATUSES = ("草稿", "待复核", "已退回", "已确认")
 
 def details(rec):
     rows = json.loads(rec["rows"])
-    cfg = json.loads(rec["config"])
+    cfg = json.loads(rec["config"] or "{}") or {}
     meta = json.loads(rec["meta"])
+    if (
+        not {"uid", "box", "weights", "groups", "ranges", "limits", "divisions", "mode"}
+        <= cfg.keys()
+    ):
+        return dict(
+            rows=rows,
+            cfg=cfg,
+            meta=meta,
+            tpl=json.loads(rec["template"]),
+            overall="配置缺失",
+            release="无法判定",
+        )
     start = datetime.fromisoformat(meta["start"]) if meta.get("start") else None
     for i, row in enumerate(rows):
         group = i // 3
@@ -66,6 +78,8 @@ def details(rec):
 
 def problems(rec):
     d = details(rec)
+    if d["overall"] == "配置缺失":
+        return ["缺少历史天平配置，请核实配置后重新导入原片"]
     m = d["meta"]
     errors = []
     if not m.get("start"):

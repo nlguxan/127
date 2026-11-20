@@ -62,6 +62,23 @@ EXPECTED = {
 
 
 class VideoReviewTest(unittest.TestCase):
+    def test_unknown_fourcc(self):
+        from unittest.mock import MagicMock, patch
+
+        from review.analysis import analyze
+
+        video = next(SAMPLES.glob("*.mp4"))
+        for codec in (-1, 2**32, float("nan"), int.from_bytes(b"mp4v", "little")):
+            capture = MagicMock()
+            capture.get.side_effect = [30, 300, codec]
+            with (
+                self.subTest(codec=codec),
+                patch("review.analysis.cv2.VideoCapture", return_value=capture),
+            ):
+                with self.assertRaisesRegex(ValueError, "H.264"):
+                    analyze(video, "F001")
+                capture.release.assert_called_once()
+
     def test_limits(self):
         self.assertEqual(grams("2000.08", "mg"), Decimal("2.00008"))
         for v in ("199.9000", "200.1000"):

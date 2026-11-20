@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from contextlib import closing
 from datetime import date, timedelta
@@ -145,6 +146,69 @@ def pdf_bytes(records):
     return output.getvalue()
 
 
+def export_name(records, ext):
+    if len(records) == 1:
+        return f"校验记录_{records[0]['id']}.{ext}"
+    dates = sorted(json.loads(r["meta"])["start"][:10] for r in records)
+    return f"校验记录_{dates[0]}至{dates[-1]}_{len(records)}条.{ext}"
+
+
+def demo_workbook(records):
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("演示用校验明细")
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = (
+        f"A1:K{1 + sum(len(json.loads(r['rows'])) for r in records)}"
+    )
+    for col, width in zip("ABCDEFGHIJK", [38, 12, 22, 8, 14, 16, 8, 16, 10, 14, 14]):
+        sheet.column_dimensions[col].width = width
+    sheet.append(
+        [
+            "记录编号",
+            "天平",
+            "测量时间",
+            "次序",
+            "标称 g",
+            "原始示值",
+            "单位",
+            "换算 g",
+            "判定",
+            "校验账号",
+            "复核账号",
+        ]
+    )
+    for rec in records:
+        d = details(rec)
+        for i, row in enumerate(d["rows"], 1):
+            values = [
+                rec["id"],
+                rec["device"],
+                row["clock"],
+                i,
+                row["nominal"],
+                row["value"],
+                row["unit"],
+                str(row["mass"]),
+                "合格" if row["passed"] else "不合格",
+                rec["owner"],
+                d["meta"]["reviewer"],
+            ]
+            cells = []
+            for value in values:
+                cell = WriteOnlyCell(sheet, value=value)
+                if isinstance(value, str):
+                    cell.data_type = "s"
+                cells.append(cell)
+            sheet.append(cells)
+    output = io.BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
+@reports.get("/excel", endpoint="excel")
 @reports.get("/pdf")
 @reports.get("/records/<key>/pdf")
 @allow("reviewer")
@@ -162,6 +226,16 @@ def export(key=None):
         if errors:
             abort(409, "；".join(errors))
     target = ",".join(r["id"] for r in records)
+    if request.endpoint == "reports.excel":
+        data = demo_workbook(records)
+        with transaction() as db:
+            audit(db, g.user["code"], "导出演示表格", target)
+        return send_file(
+            io.BytesIO(data),
+            as_attachment=True,
+            download_name="演示_" + export_name(records, "xlsx"),
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
     try:
         with closing(database()) as db:
             cached = (
@@ -188,7 +262,7 @@ def export(key=None):
         io.BytesIO(data),
         mimetype="application/pdf",
         as_attachment=request.args.get("preview") != "1",
-        download_name="校验记录.pdf",
+        download_name=export_name(records, "pdf"),
     )
 
 
@@ -232,6 +306,8 @@ def statistics():
         records = filtered(db, True)
         configs = latest_configs(db)
         pending = [r for r in filtered(db) if r["state"] == "待复核"]
+    if any(details(r)["overall"] == "配置缺失" for r in records):
+        abort(409, "选定范围含缺少历史配置的已确认记录，请核对设备配置")
     chosen = next(
         (r for r in records if r["id"] == request.args.get("record")),
         records[0] if records else None,
@@ -272,7 +348,7 @@ def statistics():
             io.BytesIO(payload),
             mimetype="application/pdf",
             as_attachment=True,
-            download_name="每周天平校验统计.pdf",
+            download_name=f"每周天平校验统计_{code}_{days[0]}.pdf",
         )
     return render_template(
         "reports.html",

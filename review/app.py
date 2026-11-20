@@ -30,7 +30,7 @@ from .management import management
 from .media import capture_time, cards
 from .queries import filtered
 from .reports import reports
-from .security import allow, install
+from .security import allow, confirmation, install
 from .store import audit, database, dump, fetch, latest_configs, now, transaction
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -231,11 +231,14 @@ def import_video():
 @allow("operator", "reviewer")
 def show(key):
     rec = record(key)
+    d = details(rec)
+    if d["overall"] == "配置缺失":
+        return render_template("missing_config.html", rec=rec, rows=d["rows"])
     return render_template(
         "show.html",
         rec=rec,
         result=json.loads(rec["analysis"]),
-        d=details(rec),
+        d=d,
         errors=problems(rec),
         history=json.loads(rec["history"]),
         actions=ACTIONS,
@@ -408,7 +411,7 @@ def save(key):
             errors = problems(dict(rec, rows=dump(rows), meta=dump(meta)))
             from .store import box_status
 
-            if not box_status(db, json.loads(rec["config"])):
+            if not errors and not box_status(db, json.loads(rec["config"])):
                 errors.append("砝码盒停用或配置已失效")
             if not any(
                 c["active"] and c["code"] == rec["device"] for c in latest_configs(db)
@@ -460,6 +463,11 @@ def review(key):
             errors = problems(rec)
             if errors:
                 abort(400, "；".join(errors))
+            page = confirmation(
+                f"确认锁定 {rec['device']} 的记录 {key}？锁定后只能建立更正版。复核意见：{opinion}"
+            )
+            if page:
+                return page
             meta.update(reviewer=g.user["code"], reviewed_at=now(), opinion=opinion)
         push_event(
             db,
@@ -480,10 +488,15 @@ def correct(key):
         rec = current(db, key)
         ownership(rec)
         reason = request.form.get("reason", "").strip()
-        if rec["state"] != "已确认" or not reason:
+        if rec["state"] != "已确认":
+            abort(409, "仅已确认记录可更正")
+        if not reason:
             abort(400, "锁定记录更正须填写原因")
         if db.execute("SELECT 1 FROM records WHERE parent=?", (key,)).fetchone():
             abort(409, "已有更正版，请打开该版本")
+        page = confirmation(f"为记录 {key} 建立更正草稿？更正原因：{reason}")
+        if page:
+            return page
         child = uuid4().hex
         meta = json.loads(rec["meta"])
         for field in ("signed", "signed_at", "reviewer", "reviewed_at", "opinion"):

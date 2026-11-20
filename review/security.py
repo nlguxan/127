@@ -3,7 +3,16 @@ import time
 from contextlib import closing
 from functools import wraps
 
-from flask import abort, g, redirect, request, session, url_for
+from flask import (
+    abort,
+    current_app,
+    g,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 from werkzeug.security import generate_password_hash
 
 from .store import database
@@ -80,4 +89,30 @@ def create_user(db, code, name, role, password):
     db.execute(
         "INSERT INTO users(code,name,role,password,active) VALUES(?,?,?,?,1)",
         (code, name, role, generate_password_hash(password)),
+    )
+
+
+def confirmation(message):
+    """把二次确认绑定到账号、操作、版本和待提交的字段。"""
+    import hashlib
+    import json
+
+    from itsdangerous import BadSignature, URLSafeTimedSerializer
+
+    fields = {
+        k: v for k, v in request.form.items() if k not in ("_csrf", "confirmation")
+    }
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    signer = URLSafeTimedSerializer(current_app.secret_key, salt="confirm-action-v1")
+    action = [g.user["code"], session["_csrf"], request.path, digest]
+    submitted = request.form.get("confirmation")
+    if submitted:
+        try:
+            if signer.loads(submitted, max_age=600) == action:
+                return None
+        except BadSignature:
+            pass
+        abort(409, "确认已失效，请返回原页面核对后重试")
+    return render_template(
+        "confirm.html", message=message, fields=fields, challenge=signer.dumps(action)
     )
