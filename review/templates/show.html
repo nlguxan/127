@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block content %}
+<h1>{{rec.device}} · 九次称量核对</h1><p>{{rec.name}}　·　{{result.duration}} 秒　·　核对草稿</p>
+{% if result.selected|length != 9 %}<p class="warn">检测到 {{result.selected|length}} 轮候选称量。请对照视频逐行填写，避免按错误顺序分组。</p>{% endif %}
+<div class="grid"><section><video controls preload="metadata" id="film" src="{{url_for('video',key=rec.id)}}"></video><p>定位后可播放前后几秒，核对屏幕示值、符号、单位和稳定时间。</p></section>
+<section class="scroll"><form method="post" action="{{url_for('save',key=rec.id)}}"><input type="hidden" name="version" value="{{rec.version}}">
+<table><tr><th>砝码 / 次序</th><th>视频秒数</th><th>原始示值</th><th>单位</th><th>换算 g / 限值判定</th><th>连续读数</th></tr>
+{% for r in rows %}{% set i=loop.index0 %}<tr><td>{{r.nominal}} g · {{i%3+1}}</td><td><input aria-label="视频秒数" name="time{{i}}" value="{{r.time}}"> <button type="button" onclick="go(this.previousElementSibling.value)">定位</button></td><td><input aria-label="示值" name="value{{i}}" value="{{r.value}}"></td><td><select aria-label="单位" name="unit{{i}}">{% for u in ['g','mg'] %}<option {% if r.unit==u %}selected{% endif %}>{{u}}</option>{% endfor %}</select></td><td>{% if r.value %}{{r.mass}} / {{'合格' if r.passed else '超限'}}{% else %}待填{% endif %}</td><td>{{'满 3 秒' if r.sop else '待核实'}}{% if r.check_range %}<br><span class="warn">请核对 40 g 量程及 0.01 mg 分度值</span>{% endif %}</td></tr>{% endfor %}</table>
+<label>修正原因　<input name="reason" placeholder="如：对照原片修正末位数字"></label><button class="primary">保存核对草稿</button></form></section></div>
+<details><summary>稳定读数片段（{{result.intervals|length}}）</summary><p>显示持续至少 2 秒的非零候选，含近零漂移。</p>{% for r in result.intervals %}<p><button onclick="go({{r.start}})">{{r.start}}–{{r.end}} 秒</button>　{{r.value}} {{r.unit}}　{{'满 3 秒' if r.sop else '不足 3 秒'}}</p>{% endfor %}</details>
+<details><summary>连续未读出示值的片段（{{result.gaps|length}}）</summary>{% for a,b in result.gaps %}<button onclick="go({{a}})">{{a}}–{{b}} 秒</button> {% endfor %}</details>
+<details><summary>修正记录（{{history|length}}）</summary>{% for event in history %}<p>{{event.at}}　{{event.reason}}</p>{% for c in event.changes %}<p>第 {{c.row}} 行　{{c.before.time}} 秒 {{c.before.value}} {{c.before.unit}} → {{c.after.time}} 秒 {{c.after.value}} {{c.after.unit}}</p>{% endfor %}{% endfor %}</details>
+<script>function go(t){if(t==='')return;const v=document.querySelector('#film');v.pause();v.currentTime=Number(t);v.scrollIntoView({block:'nearest'})}</script>{% endblock %}

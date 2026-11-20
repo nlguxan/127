@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block content %}
+<h1>校验视频</h1>
+<section><h2>导入视频</h2><form action="/import" method="post" enctype="multipart/form-data" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='正在逐帧解码和提取读数…'">
+<label>天平编号　<select name="device" required><option value="">请选择</option><option>F001</option><option>F002</option></select></label>
+<label>仓库样例　<select name="sample"><option value="">请选择</option>{% for s in samples %}<option>{{s}}</option>{% endfor %}</select></label>
+<label>或上传本机 MP4　<input type="file" name="video" accept="video/mp4"></label>
+<button class="primary">分析视频</button></form></section>
+<section><h2>核对草稿</h2>{% for r in records %}<p><a href="{{url_for('show',key=r.id)}}">{{r.device}}　{{r.name}}</a></p>{% else %}<p>尚未导入视频。</p>{% endfor %}</section>{% endblock %}
