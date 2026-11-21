@@ -12,37 +12,53 @@ foreach ($entry in $files.PSObject.Properties) {
 }
 function Test-LabPython([string]$Exe) {
     if (-not $Exe -or -not (Get-Command $Exe -ErrorAction SilentlyContinue)) { return $false }
-    & $Exe -c "import struct,sys; sys.exit(0 if sys.version_info[:2] == (3,12) and struct.calcsize('P') == 8 else 1)"
+    & $Exe (Join-Path $PSScriptRoot "tools/check_runtime.py")
     return $LASTEXITCODE -eq 0
 }
-$runtime = Join-Path $PSScriptRoot ".venv/Scripts/python.exe"
-if ((Test-Path .venv) -and -not (Test-LabPython $runtime)) {
-    throw "已有虚拟环境与 Python 3.12 x64 不兼容。请在新目录安装并从备份验证。"
-}
-if (-not (Test-Path $runtime)) {
-    if (-not (Test-LabPython $PythonExe)) {
-        foreach ($registry in 'HKCU:', 'HKLM:') {
-            $key = Get-Item "$registry\Software\Python\PythonCore\3.12\InstallPath" -ErrorAction SilentlyContinue
-            if ($key) {
-                $candidate = $key.GetValue('ExecutablePath')
-                if (Test-LabPython $candidate) { $PythonExe = $candidate; break }
+function Find-LabPython {
+    foreach ($registry in 'HKCU:', 'HKLM:') {
+        $key = Get-Item "$registry\Software\Python\PythonCore\3.12\InstallPath" -ErrorAction SilentlyContinue
+        if ($key) {
+            $candidate = $key.GetValue('ExecutablePath')
+            if (-not $candidate -and $key.GetValue('')) {
+                $candidate = Join-Path $key.GetValue('') 'python.exe'
             }
+            if (Test-LabPython $candidate) { return $candidate }
         }
     }
-    if (-not (Test-LabPython $PythonExe)) {
+}
+$runtime = Join-Path $PSScriptRoot ".venv/Scripts/python.exe"
+$pending = Join-Path $PSScriptRoot ".venv/.install-pending"
+if ((Test-Path .venv) -and -not (Test-Path $pending)) {
+    if (-not (Test-Path $runtime)) {
+        throw "已有 .venv 缺少解释器。请将其移到备份目录后重试。"
+    }
+    if (-not (Test-LabPython $runtime)) {
+        throw "已有虚拟环境与 Python 3.12 x64 不兼容。请在新目录安装并从备份验证。"
+    }
+}
+if (-not (Test-Path $runtime) -or (Test-Path $pending)) {
+    if (-not (Test-LabPython $PythonExe)) { $PythonExe = Find-LabPython }
+    if (-not $PythonExe) {
         $installer = Join-Path $bundle "python-3.12.10-amd64.exe"
         $process = Start-Process -FilePath $installer -ArgumentList "/quiet","InstallAllUsers=0","Include_launcher=0","Include_test=0","PrependPath=0" -Wait -PassThru -WindowStyle Hidden
         if ($process.ExitCode -notin 0,3010) { throw "Python 安装失败 $($process.ExitCode)" }
-        $PythonExe = Join-Path $env:LOCALAPPDATA "Programs/Python/Python312/python.exe"
+        $PythonExe = Find-LabPython
+        if (-not $PythonExe) { $PythonExe = Join-Path $env:LOCALAPPDATA "Programs/Python/Python312/python.exe" }
         if (-not (Test-LabPython $PythonExe)) {
             throw "请使用 -PythonExe 指定已安装的 Python 3.12 x64 解释器。"
         }
     }
+    New-Item -ItemType Directory -Path .venv -Force | Out-Null
+    New-Item -ItemType File -Path $pending -Force | Out-Null
     & $PythonExe -m venv .venv
-    if ($LASTEXITCODE -ne 0) { throw "创建 Python 环境失败" }
+    if ($LASTEXITCODE -ne 0) { throw "创建 Python 环境失败，可在解决原因后重新运行安装。" }
+    Remove-Item -LiteralPath $pending
 }
 & $runtime -m pip --disable-pip-version-check --isolated install --no-index --find-links (Join-Path $bundle "wheels") -r requirements.txt
 if ($LASTEXITCODE) { throw "离线依赖安装失败" }
+& $runtime -m pip --disable-pip-version-check --isolated check
+if ($LASTEXITCODE) { throw "依赖自检失败，请核对离线介质后重试。" }
 & $runtime -m review.maintenance ensure ".review-data/本机初始账号.txt"
 if ($LASTEXITCODE) { throw "初始化失败" }
 Write-Output "安装完成。运行 .\Start-Lab.ps1 启动系统。"
