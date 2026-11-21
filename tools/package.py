@@ -11,11 +11,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def build(target):
-    offline = ROOT / ".offline"
-    install = offline / "python-3.10.11-amd64.exe"
+    offline = ROOT / ".offline" / "py312"
+    install = offline / "python-3.12.10-amd64.exe"
     wheels = sorted((offline / "wheels").glob("*.whl"))
     if not install.exists() or not wheels:
         raise ValueError("缺少解释器安装程序或依赖包")
+    paths = [install, *wheels]
+    hashes = {
+        path.relative_to(offline).as_posix(): hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        for path in paths
+    }
+    expected = json.loads((ROOT / "tools/media-py312.json").read_text(encoding="utf8"))
+    if hashes != expected:
+        raise ValueError("解释器或 wheel 与已验证的 3.12 x64 介质不一致")
     tracked = (
         subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
         .decode()
@@ -28,10 +38,8 @@ def build(target):
     ) as z:
         for name in tracked:
             z.write(ROOT / name, name)
-        hashes = {}
-        for path in [install, *wheels]:
+        for path in paths:
             name = path.relative_to(offline).as_posix()
-            hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
             z.write(path, ".offline/" + name, compress_type=zipfile.ZIP_STORED)
         z.writestr(".offline/sha256.json", json.dumps(hashes, indent=2))
     print(target, target.stat().st_size)
