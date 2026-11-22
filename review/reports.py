@@ -133,7 +133,7 @@ def pdf_bytes(records):
         table.drawOn(c, 35, y)
         y -= 10
         line("九次测量总体结论　" + d["overall"] + "　当天使用状态　" + d["release"])
-        line(tpl["note_label"] + "　" + m["remark"])
+        line(tpl["note_label"] + "　" + m.get("remark", ""))
         if tpl["extra"]:
             line(tpl["extra"] + "　" + m.get("extra", ""))
         line("校验电子确认　" + m["signed"] + "　" + m["signed_at"])
@@ -306,8 +306,8 @@ def statistics():
         records = filtered(db, True)
         configs = latest_configs(db)
         pending = [r for r in filtered(db) if r["state"] == "待复核"]
-    if any(details(r)["overall"] == "配置缺失" for r in records):
-        abort(409, "选定范围含缺少历史配置的已确认记录，请核对设备配置")
+    if any(problems(r) for r in records):
+        abort(409, "选定范围有不完整的已确认记录，请核对原始资料")
     chosen = next(
         (r for r in records if r["id"] == request.args.get("record")),
         records[0] if records else None,

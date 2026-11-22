@@ -498,6 +498,17 @@ class SystemTest(unittest.TestCase):
                         "[]",
                     ),
                 )
+            db.execute(
+                "CREATE TABLE users(code TEXT PRIMARY KEY,name TEXT,role TEXT,password TEXT,active INTEGER)"
+            )
+            db.execute(
+                "INSERT INTO users VALUES('old','原用户','reviewer','old-hash',0)"
+            )
+            db.execute("CREATE TABLE settings(name TEXT PRIMARY KEY,value TEXT)")
+            db.execute("INSERT INTO settings VALUES('timeout','22')")
+            db.execute(
+                "UPDATE records SET rows=NULL, analysis=NULL WHERE device='F002'"
+            )
             db.execute("ALTER TABLE records ADD COLUMN config TEXT")
             db.execute("ALTER TABLE records ADD COLUMN template TEXT")
             snapshot = dump(dict(seed_config("F001"), revision=7))
@@ -512,6 +523,26 @@ class SystemTest(unittest.TestCase):
                 "SELECT config, template FROM records WHERE id='F001'"
             ).fetchone()
             self.assertEqual(tuple(kept), (snapshot, template))
+            self.assertEqual(
+                tuple(
+                    db.execute(
+                        "SELECT password,active,epoch FROM users WHERE code='old'"
+                    ).fetchone()
+                ),
+                ("old-hash", 0, 0),
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT value FROM settings WHERE name='timeout'"
+                ).fetchone()[0],
+                "22",
+            )
+            self.assertEqual(
+                details(db.execute("SELECT * FROM records WHERE id='F002'").fetchone())[
+                    "overall"
+                ],
+                "记录不完整",
+            )
             for code in ("F001", "F002", "F003"):
                 d = details(
                     db.execute("SELECT * FROM records WHERE id=?", (code,)).fetchone()
@@ -525,3 +556,47 @@ class SystemTest(unittest.TestCase):
                 "历史记录缺少配置", client.get("/records/F003").get_data(as_text=True)
             )
             self.assertEqual(client.get("/?result=配置缺失").status_code, 200)
+
+    def test_record_integrity_at_each_gate(self):
+        original = json.loads(record("test")["rows"])
+        for n in (0, 8, 10):
+            rows = (original + original)[:n]
+            with self.subTest(n=n):
+                with transaction() as db:
+                    db.execute(
+                        "UPDATE records SET rows=?,state='草稿' WHERE id='test'",
+                        (dump(rows),),
+                    )
+                self.assertIn(
+                    "记录不完整", self.operator.get(self.url).get_data(as_text=True)
+                )
+                self.assertEqual(
+                    self.edit(intent="submit", signed="on").status_code, 409
+                )
+                with transaction() as db:
+                    db.execute("UPDATE records SET state='待复核'")
+                self.assertEqual(self.decision("确认", opinion="核对").status_code, 409)
+                with transaction() as db:
+                    db.execute("UPDATE records SET state='已确认'")
+                for endpoint in (self.url + "/pdf", "/pdf", "/excel", "/reports"):
+                    self.assertEqual(self.reviewer.get(endpoint).status_code, 409)
+                self.assertEqual(json.loads(record("test")["rows"]), rows)
+        original[0].pop("sop")
+        with transaction() as db:
+            db.execute("UPDATE records SET rows=?,state='草稿'", (dump(original),))
+        self.assertIn(
+            "须回看", self.edit(intent="submit", signed="on").get_data(as_text=True)
+        )
+
+    def test_backup_failure_audit_and_exports(self):
+        with transaction() as db:
+            db.execute("UPDATE records SET path=''")
+        response = self.post(self.admin, "/backup")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("test 缺少原片", response.get_data(as_text=True))
+        response = self.admin.get("/admin/audit.csv?log=备份失败")
+        self.assertIn("test 缺少原片", response.data.decode("utf-8-sig"))
+        self.assertEqual(self.operator.get("/admin/audit.csv").status_code, 403)
+        self.assertNotIn(
+            "下载演示 Excel", self.reviewer.get("/?state=待复核").get_data(as_text=True)
+        )

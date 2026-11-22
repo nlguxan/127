@@ -61,7 +61,7 @@
                                    value="{{ request.args.get('log', '') }}">
 <button>搜索</button>
 </form>{% set page = request.args.get('page',1)|int %}<p>{% if page>1 %}<a href="{{ url_for('manage.admin',log=request.args.get('log',''),page=page-1) }}">上一页</a>{% endif %}　页 {{ page }}　{% if logs|length==100 %}<a href="{{ url_for('manage.admin',log=request.args.get('log',''),page=page+1) }}">下一页</a>{% endif %}</p>
-<div class="scroll">
+<p><a href="{{ url_for('manage.export_audit', log=request.args.get('log','')) }}">导出筛选范围内的操作日志（CSV）</a></p><div class="scroll">
 <table>
 <tr>
 <th>时间</th>

@@ -49,6 +49,17 @@ with app.app_context(), transaction() as db:
     app.secret_key = db.execute(
         "SELECT value FROM settings WHERE name='session_key'"
     ).fetchone()[0]
+
+
+@app.template_filter("record_start")
+def record_start(raw):
+    try:
+        meta = json.loads(raw or "{}")
+        return meta.get("start", "") if isinstance(meta, dict) else ""
+    except ValueError:
+        return ""
+
+
 app.jinja_env.filters["fromjson"] = json.loads
 install(app)
 progress = {}
@@ -102,6 +113,7 @@ def index():
     with closing(database()) as db:
         records = filtered(db)
         configs = latest_configs(db)
+        can_export = g.user["role"] == "reviewer" and bool(filtered(db, True))
     if not request.args and g.user["role"] == "operator":
         records = [r for r in records if r["owner"] in ("", g.user["code"])]
     return render_template(
@@ -109,6 +121,7 @@ def index():
         records=records,
         configs=configs,
         states=STATUSES,
+        can_export=can_export,
         samples=sorted(p.name for p in SAMPLES.glob("*.mp4")),
         job=uuid4().hex,
     )
@@ -232,16 +245,45 @@ def import_video():
 def show(key):
     rec = record(key)
     d = details(rec)
-    if d["overall"] == "配置缺失":
-        return render_template("missing_config.html", rec=rec, rows=d["rows"])
+    if d["overall"] in ("配置缺失", "记录不完整"):
+        return render_template(
+            "missing_config.html", rec=rec, rows=d["rows"], issue=d["overall"]
+        )
     return render_template(
         "show.html",
         rec=rec,
-        result=json.loads(rec["analysis"]),
+        result=json.loads(rec["analysis"] or "{}"),
         d=d,
         errors=problems(rec),
-        history=json.loads(rec["history"]),
+        history=json.loads(rec["history"] or "[]"),
         actions=ACTIONS,
+        labels={
+            "range": "量程",
+            "sop": "稳定满 3 秒",
+            "stable_checked": "稳定性确认",
+            "verification": "核实依据",
+            "receipt": "小票编号",
+            "photo": "小票照片",
+            "lims": "LIMS 来源",
+            "time": "视频秒数",
+            "unit": "单位",
+            "value": "示值",
+            "start": "拍摄时间",
+            "remark": "备注",
+            "internal": "内部校正",
+            "external": "外部校正",
+            "level": "水平",
+            "clean": "清洁",
+            "box": "盒号",
+            "person": "人员编号",
+            "card": "天平卡",
+            "actions": "动作",
+            "signed": "校验确认账号",
+            "signed_at": "校验确认时间",
+            "reviewer": "复核账号",
+            "reviewed_at": "复核时间",
+            "opinion": "复核意见",
+        },
         editable=g.user["role"] == "operator"
         and rec["owner"] == g.user["code"]
         and rec["state"] != "已确认",
@@ -283,7 +325,7 @@ def ownership(rec):
 
 def push_event(db, rec, state, meta, rows, action, reason):
     actor = g.user["code"]
-    history = json.loads(rec["history"])
+    history = json.loads(rec["history"] or "[]")
     before = json.loads(rec["rows"])
     changes = [
         dict(row=i + 1, before=b, after=a)
@@ -297,7 +339,7 @@ def push_event(db, rec, state, meta, rows, action, reason):
             action=action,
             reason=reason,
             changes=changes,
-            previous_meta=json.loads(rec["meta"]),
+            previous_meta=json.loads(rec["meta"] or "{}"),
             meta=meta,
             state=state,
         )
@@ -306,7 +348,32 @@ def push_event(db, rec, state, meta, rows, action, reason):
         "UPDATE records SET rows=?,history=?,meta=?,state=?,version=version+1 WHERE id=?",
         (dump(rows), dump(history), dump(meta), state, rec["id"]),
     )
-    audit(db, actor, action, rec["id"], reason)
+    previous_meta = history[-1]["previous_meta"]
+
+    def differences(before, after):
+        return {
+            k: [before.get(k), after.get(k)]
+            for k in before.keys() | after.keys()
+            if before.get(k) != after.get(k)
+        }
+
+    audit(
+        db,
+        actor,
+        action,
+        rec["id"],
+        dump(
+            {
+                "原因": reason,
+                "结果": state,
+                "信息变更": differences(previous_meta, meta),
+                "测量变更": [
+                    {"行": c["row"], "字段": differences(c["before"], c["after"])}
+                    for c in changes
+                ],
+            }
+        ),
+    )
 
 
 @app.post("/records/<key>/save")
@@ -318,12 +385,15 @@ def save(key):
         ownership(rec)
         if rec["state"] == "已确认":
             abort(409, "记录已锁定，须新建更正版")
+        if details(rec)["overall"] in ("配置缺失", "记录不完整"):
+            abort(409, "记录不完整或缺少配置，请核对后重新导入")
         rows = json.loads(rec["rows"])
-        meta = json.loads(rec["meta"])
-        duration = json.loads(rec["analysis"])["duration"]
+        meta = json.loads(rec["meta"] or "{}")
+        duration = json.loads(rec["analysis"] or "{}").get("duration")
         reason = form.get("reason", "").strip()
         changed = False
         for i, r in enumerate(rows):
+            r.setdefault("sop", False)
             photo = request.files.get("photo" + str(i))
             if photo and photo.filename:
                 import io
@@ -355,7 +425,7 @@ def save(key):
                 "receipt",
                 "lims",
             ):
-                value = form.get(field + str(i), r.get(field, "")).strip()
+                value = form.get(field + str(i), (r.get(field) or "")).strip()
                 if value != r.get(field, "") and field in ("value", "unit", "time"):
                     changed = True
                     r["sop"] = False
@@ -454,7 +524,9 @@ def review(key):
         rec = current(db, key)
         if rec["state"] != "待复核" or rec["owner"] == g.user["code"]:
             abort(409, "仅可复核其他人员已提交的记录")
-        meta = json.loads(rec["meta"])
+        if details(rec)["overall"] in ("配置缺失", "记录不完整"):
+            abort(409, "记录不完整，请核对原片及配置")
+        meta = json.loads(rec["meta"] or "{}")
         opinion = request.form.get("opinion", "").strip()
         decision = request.form.get("decision")
         if decision not in ("确认", "退回") or not opinion:
@@ -490,6 +562,8 @@ def correct(key):
         reason = request.form.get("reason", "").strip()
         if rec["state"] != "已确认":
             abort(409, "仅已确认记录可更正")
+        if details(rec)["overall"] in ("配置缺失", "记录不完整"):
+            abort(409, "历史资料不完整，请核对原片后重新导入")
         if not reason:
             abort(400, "锁定记录更正须填写原因")
         if db.execute("SELECT 1 FROM records WHERE parent=?", (key,)).fetchone():
@@ -498,7 +572,7 @@ def correct(key):
         if page:
             return page
         child = uuid4().hex
-        meta = json.loads(rec["meta"])
+        meta = json.loads(rec["meta"] or "{}")
         for field in ("signed", "signed_at", "reviewer", "reviewed_at", "opinion"):
             meta.pop(field, None)
         db.execute(

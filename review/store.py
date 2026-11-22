@@ -80,10 +80,10 @@ def database():
                     "CREATE TABLE IF NOT EXISTS archives(id TEXT PRIMARY KEY,pdf BLOB NOT NULL)"
                 )
                 db.execute(
-                    "CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB NOT NULL)"
+                    "CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY,image BLOB NOT NULL)"
                 )
                 db.execute(
-                    "CREATE TABLE boxes(code TEXT,revision INTEGER,body TEXT,PRIMARY KEY(code,revision))"
+                    "CREATE TABLE IF NOT EXISTS boxes(code TEXT,revision INTEGER,body TEXT,PRIMARY KEY(code,revision))"
                 )
                 for cfg in latest_configs(db):
                     payload = dict(
@@ -123,20 +123,40 @@ def initialize(db):
             f"ALTER TABLE records ADD COLUMN {col} TEXT NOT NULL DEFAULT '{default}'"
         )
     db.execute(
-        "CREATE TABLE users(code TEXT PRIMARY KEY,name TEXT,role TEXT,password TEXT,active INTEGER,epoch INTEGER DEFAULT 0)"
+        "CREATE TABLE IF NOT EXISTS users(code TEXT PRIMARY KEY,name TEXT,role TEXT,password TEXT,active INTEGER,epoch INTEGER DEFAULT 0)"
     )
     db.execute(
-        "CREATE TABLE audit(id INTEGER PRIMARY KEY,at TEXT,actor TEXT,action TEXT,target TEXT,detail TEXT)"
+        "CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT,actor TEXT,action TEXT,target TEXT,detail TEXT)"
     )
     db.execute(
-        "CREATE TABLE configs(code TEXT,revision INTEGER,body TEXT,PRIMARY KEY(code,revision))"
+        "CREATE TABLE IF NOT EXISTS configs(code TEXT,revision INTEGER,body TEXT,PRIMARY KEY(code,revision))"
     )
-    db.execute("CREATE TABLE settings(name TEXT PRIMARY KEY,value TEXT)")
-    db.execute("CREATE TABLE templates(revision INTEGER PRIMARY KEY,body TEXT)")
-    db.execute("INSERT INTO templates VALUES(1,?)", (dump(DEFAULT_TEMPLATE),))
+    db.execute("CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,value TEXT)")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS templates(revision INTEGER PRIMARY KEY,body TEXT)"
+    )
+    user_columns = {r[1] for r in db.execute("PRAGMA table_info(users)")}
+    if "epoch" not in user_columns:
+        db.execute("ALTER TABLE users ADD COLUMN epoch INTEGER DEFAULT 0")
+    required = {
+        "records": "id name path device analysis rows history version",
+        "users": "code name role password active",
+        "audit": "id at actor action target detail",
+        "settings": "name value",
+        "templates": "revision body",
+        "configs": "code revision body",
+    }
+    for table, fields in required.items():
+        columns = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        missing = set(fields.split()) - columns
+        if missing:
+            raise ValueError(
+                f"旧库 {table} 缺少列 {', '.join(sorted(missing))}，请从备份核对结构"
+            )
+    db.execute("INSERT OR IGNORE INTO templates VALUES(1,?)", (dump(DEFAULT_TEMPLATE),))
     for code in ("F001", "F002"):
         body = dump(seed_config(code))
-        db.execute("INSERT INTO configs VALUES(?,1,?)", (code, body))
+        db.execute("INSERT OR IGNORE INTO configs VALUES(?,1,?)", (code, body))
         db.execute(
             "UPDATE records SET config=? WHERE device=? AND (config IS NULL OR trim(config) IN ('','{}'))",
             (body, code),
@@ -145,9 +165,19 @@ def initialize(db):
         "UPDATE records SET template=? WHERE template IS NULL OR trim(template) IN ('','{}')",
         (dump(DEFAULT_TEMPLATE),),
     )
-    db.execute("INSERT INTO settings VALUES('timeout','30')")
-    db.execute("INSERT INTO settings VALUES('confidence','0.8')")
-    db.execute("INSERT INTO settings VALUES('unstable','10')")
+    db.execute("INSERT OR IGNORE INTO settings VALUES('timeout','30')")
+    db.execute("INSERT OR IGNORE INTO settings VALUES('confidence','0.8')")
+    db.execute("INSERT OR IGNORE INTO settings VALUES('unstable','10')")
+    for col, fallback in [
+        ("meta", "{}"),
+        ("rows", "[]"),
+        ("history", "[]"),
+        ("analysis", "{}"),
+    ]:
+        db.execute(
+            f"UPDATE records SET {col}=? WHERE {col} IS NULL OR trim({col}) IN ('','null')",
+            (fallback,),
+        )
     db.execute("PRAGMA user_version=1")
 
 

@@ -56,7 +56,7 @@
             placeholder="{{ d.cfg.box if k=='box' else '' }}">
 </label>{% endfor %}
             {% for k,t in [('clean','清洁通过'),('level','水平调节通过'),('internal','内部校正通过'),('external','外部校正通过')] %}<label>{{ t }}<select name="{{ k }}">
-<option value="">请选择</option>{% for v in (['是','否','NA'] if k=='internal' else ['是','否']) %}<option {% if d.meta.get(k)==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+<option value="">请选择</option>{% for v in (['NA'] if k=='internal' and d.cfg.mode=='NA' else ['是','否']) %}<option {% if d.meta.get(k)==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
 </label>{% endfor %}
             <label>{{ d.tpl.note_label }}<input name="remark" value="{{ d.meta.get('remark', '无') }}">
 </label>{% if d.tpl.extra %}<label>{{ d.tpl.extra }}<input name="extra" value="{{ d.meta.get('extra', '') }}">
@@ -82,7 +82,7 @@
 </td>
 <td>
 <input name="value{{ i }}" value="{{ r.value }}" aria-label="原始示值">
-<select name="unit{{ i }}">{% for u in ['g','mg'] %}<option {% if u==r.unit %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
+<select name="unit{{ i }}">{% if r.unit not in ["g","mg"] %}<option value="">待核对</option>{% endif %}{% for u in ['g','mg'] %}<option {% if u==r.unit %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
 </td>
 <td>
 <select name="range{{ i }}">
@@ -145,7 +145,10 @@
 <summary>识别片段与异常位置</summary>{% for r in result.intervals %}<button onclick="go({{ r.start }})">{{ r.start }}–{{ r.end }} 秒　{{ r.value }} {{ r.unit }}</button> {% endfor %}<p>动作与量程候选位置</p>{% for t,a in result.get("events",[]) %}<button onclick="go({{ t }})">{{ a }} {{ t }} 秒</button> {% endfor %}<p>短时变化，未选作稳定示值</p>{% for a,b in result.get("transitions",[]) %}<button onclick="go({{ a }})">{{ a }}–{{ b }} 秒</button> {% endfor %}<p>无有效读数</p>{% for a,b in result.gaps %}<button onclick="go({{ a }})">{{ a }}–{{ b }} 秒{{ ' · 超时' if b-a>=result.get('unstable', 10) else ''}}</button> {% endfor %}</details>
             {% if g.user.role=="reviewer" and rec.state!="已确认" %}<p>
 <button disabled>下载正式 PDF</button>　完成复核并锁定后可导出。</p>{% endif %}<details>
-<summary>操作与修正历史（{{ history|length }}）</summary>{% for e in history %}<p>{{ e.at }}　{{ e.actor }}　{{ e.action }}　{{ e.reason }}</p>{% for c in e.changes %}<p>第 {{ c.row }} 行　{{ c.before.value }} {{ c.before.unit }}（{{ c.before.time }} 秒）→ {{ c.after.value }} {{ c.after.unit }}（{{ c.after.time }} 秒）</p>{% endfor %}{% endfor %}</details>
+{% macro changes(before, after) %}{% for field in ((before.keys()|list + after.keys()|list)|unique) %}{% if before.get(field) != after.get(field) %}<div>{{ labels.get(field,field) }}：{{ before.get(field,'—') }} → {{ after.get(field,'—') }}</div>{% endif %}{% endfor %}{% endmacro %}
+<summary>操作与修正历史（{{ history|length }}）</summary>{% for e in history %}<p>{{ e.at }}　{{ e.actor }}　{{ e.action }}　{{ e.reason }}</p>
+{% if e.previous_meta is mapping and e.meta is mapping %}{{ changes(e.previous_meta,e.meta) }}{% endif %}
+{% for c in e.changes %}<div>第 {{ c.row }} 行{{ changes(c.before,c.after) }}</div>{% endfor %}{% endfor %}</details>
             <script>
                 function go(t) {
                     const v = document.querySelector('#film');

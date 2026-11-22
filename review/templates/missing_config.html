@@ -1,4 +1,4 @@
 {% extends "base.html" %}{% block content %}
-<h1>{{rec.device}} · 历史记录缺少配置</h1><section><p>请核对设备和砝码盒配置后重新导入原片。原始数据保留在此处。</p>
+<h1>{{rec.device}} · {{ "历史记录缺少配置" if issue=="配置缺失" else "记录不完整，请核对九次测量和原片资料" }}</h1><section><p>请核对设备和砝码盒配置后重新导入原片。原始数据保留在此处。</p>
 <video controls src="{{url_for('video',key=rec.id)}}"></video><table><tr><th>次序</th><th>原始示值</th><th>视频秒数</th></tr>
 {% for row in rows %}<tr><td>{{loop.index}}</td><td>{{row.value}} {{row.unit}}</td><td>{{row.time}}</td></tr>{% endfor %}</table></section>{% endblock %}
