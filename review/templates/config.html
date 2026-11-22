@@ -34,6 +34,7 @@
 <summary>{{ b.code or '新增砝码盒' }}　{{ b.weights|join(" / ") }} g　{{'启用' if b.active else ('停用' if b else '')}}</summary>
 <form method="post" class="fields">
 <input type="hidden" name="_csrf" value="{{ csrf() }}">
+{% if b %}<p>关联天平与适用量程：{% for c in configs if c.box==b.code %}{{c.code}}（{{c.ranges|join(' / ')}} g） {% else %}暂无关联天平{% endfor %}</p>{% endif %}
 <input type="hidden" name="kind" value="box">
 <input type="hidden" name="version" value="{{ b.revision or 0 }}">
 <label>盒号<input name="code"

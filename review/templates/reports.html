@@ -9,7 +9,7 @@
 </section>
 {% if chosen %}<section>
 <h2>已确认记录 · 选择校验日期</h2>
-<form class="fields">{% for k in ['device','from','to','week'] %}<input type="hidden" name="{{ k }}" value="{{ request.args.get(k,'') }}">{% endfor %}<select name="record">{% for r in records %}<option value="{{ r.id }}" {% if chosen.id==r.id %}selected{% endif %}>{{ r.device }} · {{(r.meta|fromjson).start}} · {{ r.owner }} · {{ r.id[:8] }}</option>{% endfor %}</select>
+<form class="fields">{% for k in ['device','from','to','week'] %}<input type="hidden" name="{{ k }}" value="{{ request.args.get(k,'') }}">{% endfor %}<select name="record">{% for r in records %}<option value="{{ r.id }}" {% if chosen.id==r.id %}selected{% endif %}>{{ r.device }} · {{(r.meta|record_start)}} · {{ r.owner }} · {{ r.id[:8] }}</option>{% endfor %}</select>
 <button>查看趋势</button>
 </form>
 <div class="charts">{% for c in charts %}<div>
@@ -35,4 +35,4 @@
 </div>
 </section>{% else %}<section>当前日期范围内暂无已确认记录。</section>{% endif %}{% if pending %}<details>
 <summary>待复核预览（{{ pending|length }}）</summary>{% for r in pending %}<p>
-<a href="/records/{{ r.id }}">{{ r.device }} · {{(r.meta|fromjson).start}} · {{ r.owner }}</a>　待复核</p>{% endfor %}</details>{% endif %}{% endblock %}
+<a href="/records/{{ r.id }}">{{ r.device }} · {{(r.meta|record_start)}} · {{ r.owner }}</a>　待复核</p>{% endfor %}</details>{% endif %}{% endblock %}

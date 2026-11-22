@@ -11,34 +11,88 @@ STATUSES = ("草稿", "待复核", "已退回", "已确认")
 
 
 def details(rec):
-    rows = json.loads(rec["rows"])
-    cfg = json.loads(rec["config"] or "{}") or {}
-    meta = json.loads(rec["meta"])
+    rows = []
+    meta = {}
+    cfg = {}
+    tpl = {}
+    try:
+        rows = json.loads(rec["rows"] or "[]")
+        cfg = json.loads(rec["config"] or "{}") or {}
+        meta = json.loads(rec["meta"] or "{}") or {}
+        tpl = json.loads(rec["template"] or "{}") or {}
+        analysis = json.loads(rec["analysis"] or "{}")
+        history = json.loads(rec["history"] or "[]")
+        if not all(
+            isinstance(v, dict) for v in (cfg, meta, tpl, analysis)
+        ) or not isinstance(history, list):
+            raise ValueError
+        if (
+            not isinstance(rows, list)
+            or len(rows) != 9
+            or not all(isinstance(r, dict) for r in rows)
+        ):
+            raise ValueError
+        return calculate(rows, cfg, meta, tpl, analysis, rec["state"])
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError):
+        return dict(
+            rows=rows if isinstance(rows, list) else [],
+            cfg=cfg,
+            meta=meta,
+            tpl=tpl,
+            overall="记录不完整",
+            release="无法判定",
+        )
+
+
+def calculate(rows, cfg, meta, tpl, analysis, state):
     if (
-        not {"uid", "box", "weights", "groups", "ranges", "limits", "divisions", "mode"}
+        not {
+            "uid",
+            "department",
+            "revision",
+            "box",
+            "weights",
+            "groups",
+            "ranges",
+            "limits",
+            "divisions",
+            "mode",
+        }
         <= cfg.keys()
     ):
         return dict(
             rows=rows,
             cfg=cfg,
             meta=meta,
-            tpl=json.loads(rec["template"]),
+            tpl=tpl,
             overall="配置缺失",
             release="无法判定",
         )
+    if not {"title", "revision", "layout", "extra", "note_label"} <= tpl.keys():
+        raise ValueError("缺少记录模板")
+    if (
+        not isinstance(analysis.get("duration"), (int, float))
+        or analysis["duration"] <= 0
+    ):
+        raise ValueError("缺少原片时长")
     start = datetime.fromisoformat(meta["start"]) if meta.get("start") else None
     for i, row in enumerate(rows):
+        for field in ("value", "unit", "time", "verification"):
+            row[field] = str(row.get(field) or "")
+        row.setdefault("sop", False)
         group = i // 3
         row["nominal"] = cfg["weights"][group]
         row["limits"] = cfg["limits"][group]
         row["expected_range"] = cfg["ranges"][cfg["groups"][group]]
-        if row["value"]:
+        if row["value"] and row["unit"] in ("g", "mg"):
             row["mass"] = grams(row["value"], row["unit"])
             row["passed"] = judge(row["value"], row["unit"], row["nominal"])
             resolution = Decimal(1).scaleb(Decimal(row["value"]).as_tuple().exponent)
             row["check_range"] = grams(str(resolution), row["unit"]) * 1000 > Decimal(
                 cfg["divisions"][cfg["groups"][group]]
             )
+        if row["time"] and not 0 <= float(row["time"]) <= analysis["duration"]:
+            raise ValueError("测量时间不在原片内")
         if start and row["time"]:
             row["clock"] = (start + timedelta(seconds=float(row["time"]))).strftime(
                 "%Y-%m-%d %H:%M"
@@ -66,18 +120,20 @@ def details(rec):
         rows=rows,
         cfg=cfg,
         meta=meta,
-        tpl=json.loads(rec["template"]),
+        tpl=tpl,
         overall=overall,
         release="可使用"
-        if release and rec["state"] == "已确认"
+        if release and state == "已确认"
         else "不可使用"
-        if rec["state"] == "已确认"
+        if state == "已确认"
         else "待复核",
     )
 
 
 def problems(rec):
     d = details(rec)
+    if d["overall"] == "记录不完整":
+        return ["记录不完整：请核对九次测量及原片资料后重新导入"]
     if d["overall"] == "配置缺失":
         return ["缺少历史天平配置，请核实配置后重新导入原片"]
     m = d["meta"]
@@ -111,8 +167,10 @@ def problems(rec):
     previous = -1
     for i, r in enumerate(d["rows"], 1):
         label = f"第 {i} 行"
-        if not r["value"] or Decimal(r["value"]) == 0:
+        if not r["value"] or "passed" not in r or Decimal(r["value"]) == 0:
             errors.append(label + "缺有效示值")
+        if r["unit"] not in ("g", "mg"):
+            errors.append(label + "缺有效单位")
         if not r["time"] or float(r["time"]) <= previous:
             errors.append(label + "视频位置缺失、重复或顺序错误")
         if r["time"]:
@@ -125,6 +183,10 @@ def problems(rec):
             "verification", ""
         ).strip():
             errors.append(label + "请回看稳定时间和量程，记录核实依据")
+    if rec["state"] == "已确认" and not all(
+        m.get(k) for k in ("reviewer", "reviewed_at", "signed_at", "opinion")
+    ):
+        errors.append("确认记录缺少签名或确认时间")
     if not m.get("signed"):
         errors.append("校验人员须电子确认")
     return errors

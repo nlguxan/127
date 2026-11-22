@@ -106,6 +106,41 @@ def admin():
     return render_template("admin.html", users=users, settings=settings, logs=logs)
 
 
+@management.get("/admin/audit.csv")
+@allow("admin")
+def export_audit():
+    import csv
+    import io
+
+    from flask import send_file
+
+    term = "%" + request.args.get("log", "") + "%"
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["时间", "账号", "动作", "对象", "说明"])
+    with transaction() as db:
+        for row in db.execute(
+            "SELECT at,actor,action,target,detail FROM audit WHERE actor LIKE ? OR action LIKE ? OR target LIKE ? ORDER BY id",
+            (term, term, term),
+        ):
+            writer.writerow(
+                [
+                    "'" + v
+                    if isinstance(v, str)
+                    and v.lstrip().startswith(("=", "+", "-", "@"))
+                    else v
+                    for v in row
+                ]
+            )
+        audit(db, g.user["code"], "导出操作日志")
+    return send_file(
+        io.BytesIO(output.getvalue().encode("utf-8-sig")),
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name="操作日志.csv",
+    )
+
+
 def decimals(raw):
     values = [s.strip() for s in raw.replace("，", ",").split(",")]
     if any(
@@ -292,9 +327,17 @@ def download_backup():
 
     stream = tempfile.TemporaryFile()
     try:
+        try:
+            backup(stream)
+        except (OSError, ValueError) as exc:
+            message = (
+                str(exc) if isinstance(exc, ValueError) else "读取视频或写入备份失败"
+            )
+            with transaction() as db:
+                audit(db, g.user["code"], "备份失败", detail=message)
+            abort(503, message)
         with transaction() as db:
             audit(db, g.user["code"], "创建完整备份")
-        backup(stream)
         stream.seek(0)
         response = send_file(
             stream,

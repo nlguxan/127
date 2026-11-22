@@ -15,7 +15,7 @@ from .security import create_user
 from .store import audit, database, transaction
 
 
-def initialize_accounts(path):
+def initialize_accounts(path, *, ensure=False):
     names = [
         ("ADMIN", "管理员", "admin"),
         ("JY001", "校验人员一", "operator"),
@@ -24,7 +24,13 @@ def initialize_accounts(path):
     ]
     with transaction() as db:
         if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            if ensure:
+                return
             raise ValueError("账号已初始化")
+        if ensure and path.exists():
+            from uuid import uuid4
+
+            path.rename(path.with_name(f"{path.name}.{uuid4().hex}.stale"))
         with path.open("x", encoding="utf-8") as f:
             for code, name, role in names:
                 pwd = secrets.token_urlsafe(15)
@@ -46,11 +52,16 @@ def backup(target):
         snapshot = Path(tmp) / "reviews.sqlite"
         with closing(database()) as db, closing(sqlite3.connect(snapshot)) as copy:
             db.backup(copy)
-            paths = [
-                Path(r[0])
-                for r in copy.execute("SELECT DISTINCT path FROM records ORDER BY path")
-            ]
-            mapping = {str(p): f"media/{i}.mp4" for i, p in enumerate(paths)}
+            mapping = {}
+            for record_id, name, source in copy.execute(
+                "SELECT id,name,path FROM records ORDER BY id"
+            ):
+                if not source or not Path(source).is_file():
+                    raise ValueError(
+                        f"记录 {record_id} 缺少原片（{name or '未登记文件名'}）"
+                    )
+                if source not in mapping:
+                    mapping[source] = f"media/{len(mapping)}.mp4"
             for source, entry in mapping.items():
                 copy.execute("UPDATE records SET path=? WHERE path=?", (entry, source))
             copy.commit()
@@ -124,11 +135,8 @@ def main():
 
     with app.app_context():
         if args.command == "ensure":
-            with closing(database()) as db:
-                exists = db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
-            if not exists:
-                args.path.parent.mkdir(parents=True, exist_ok=True)
-                initialize_accounts(args.path)
+            args.path.parent.mkdir(parents=True, exist_ok=True)
+            initialize_accounts(args.path, ensure=True)
         elif args.command == "init":
             initialize_accounts(args.path)
         else:

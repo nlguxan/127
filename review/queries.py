@@ -14,7 +14,11 @@ def filtered(db, confirmed=False):
     for name, op in [("from", ">="), ("to", "<=")]:
         value = request.args.get(name)
         if value:
-            clauses.append("substr(json_extract(meta,'$.start'),1,10)" + op + "?")
+            clauses.append(
+                "substr(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.start'),1,10)"
+                + op
+                + "?"
+            )
             args.append(value)
     if confirmed:
         clauses.extend(
