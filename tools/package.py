@@ -27,7 +27,9 @@ def build(target):
     if hashes != expected:
         raise ValueError("解释器或 wheel 与已验证的 3.12 x64 介质不一致")
     tracked = (
-        subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+        subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ".", ":(exclude)客户部署/*.zip"], cwd=ROOT
+        )
         .decode()
         .strip("\0")
         .split("\0")
