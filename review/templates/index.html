@@ -67,7 +67,7 @@
 <h2>校验记录</h2>{% if g.user.role=="operator" %}<p>
 <a href="/">本人及待认领草稿</a>
 <a href="/?scope=lab">实验室全部记录</a>
-</p>{% endif %}<form class="fields">
+</p>{% endif %}<form class="fields">{% if request.args.scope=="lab" %}<input type="hidden" name="scope" value="lab">{% endif %}
 <label>天平<select name="device">
 <option value="">全部</option>{% for c in configs %}<option {% if request.args.device==c.code %}selected{% endif %}>{{ c.code }}</option>{% endfor %}</select>
 </label>
@@ -79,7 +79,7 @@
 </form>
     {% if g.user.role=="reviewer" %}<p>
 <a href="/?state=待复核">打开待复核队列</a>
-{% if can_export %}<a href="{{ url_for('reports.export',**request.args.to_dict()) }}">导出筛选范围内已确认记录（PDF）</a>　<a href="{{ url_for('reports.excel',**request.args.to_dict()) }}">下载演示 Excel</a>{% else %}当前筛选范围没有可导出的已确认记录。{% endif %}
+{% if can_export %}<a href="{{ url_for('reports.export',**request.args.to_dict()) }}">导出筛选范围内已确认记录（PDF）</a>　<a href="{{ url_for('reports.excel',**request.args.to_dict()) }}">下载演示 Excel</a>{% else %}{% if export_errors %}导出自检未通过：{{ export_errors|join("；") }}{% else %}当前筛选范围没有可导出的已确认记录。{% endif %}{% endif %}
 </p>{% endif %}
     <div class="scroll">
 <table>

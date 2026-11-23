@@ -1,4 +1,4 @@
 {% extends "base.html" %}{% block content %}
-<h1>{{rec.device}} · {{ "历史记录缺少配置" if issue=="配置缺失" else "记录不完整，请核对九次测量和原片资料" }}</h1><section><p>请核对设备和砝码盒配置后重新导入原片。原始数据保留在此处。</p>
+<h1>{{rec.device}} · {{ "历史记录缺少配置" if issue=="配置缺失" else "记录不完整，请核对九次测量和原片资料" }}</h1><section><p>{% if issue=="配置缺失" %}请核对设备和砝码盒配置。{% else %}当前 {{ rows|length }} 行，应为 9 行。请核对原片和历史字段。{% endif %}核实后重新导入原片。原始数据保留在此处。</p>
 <video controls src="{{url_for('video',key=rec.id)}}"></video><table><tr><th>次序</th><th>原始示值</th><th>视频秒数</th></tr>
-{% for row in rows %}<tr><td>{{loop.index}}</td><td>{{row.value}} {{row.unit}}</td><td>{{row.time}}</td></tr>{% endfor %}</table></section>{% endblock %}
+{% for row in rows %}<tr><td>{{loop.index}}</td><td>{{row.value}} {{row.unit}}</td><td>{{row.time}}</td></tr>{% endfor %}</table></section>{% if opinion %}<p>退回意见：{{opinion}}</p>{% endif %}{% if rec.state=="待复核" and g.user.role=="reviewer" %}<form method="post" action="{{url_for('review',key=rec.id)}}"><input type="hidden" name="_csrf" value="{{csrf()}}"><input type="hidden" name="version" value="{{rec.version}}"><label>退回意见<input required name="opinion"></label><button name="decision" value="退回">退回修正</button></form>{% endif %}{% endblock %}

@@ -131,10 +131,25 @@ class VideoReviewTest(unittest.TestCase):
                     with self.subTest(sample=prefix):
                         response = client.post(
                             "/import",
-                            data={"_csrf": csrf, "device": device, "sample": path.name},
+                            data={
+                                "_csrf": csrf,
+                                "device": device,
+                                "sample": path.name,
+                                "job": prefix,
+                            },
                         )
                         self.assertEqual(response.status_code, 302)
                         url = response.location
+                        retry = client.post(
+                            "/import",
+                            data={
+                                "_csrf": csrf,
+                                "device": device,
+                                "sample": path.name,
+                                "job": prefix,
+                            },
+                        )
+                        self.assertEqual(retry.location, url)
                         key = url.rsplit("/", 1)[1]
                         rec = record(key)
                         rows = json.loads(rec["rows"])

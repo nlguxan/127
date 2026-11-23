@@ -600,3 +600,96 @@ class SystemTest(unittest.TestCase):
         self.assertNotIn(
             "下载演示 Excel", self.reviewer.get("/?state=待复核").get_data(as_text=True)
         )
+
+    def test_invalid_optional_fields(self):
+        for col, field, value in [
+            ("analysis", "cards", None),
+            ("analysis", "cards", []),
+            ("meta", "size", "unknown"),
+            ("meta", "actions", "invalid"),
+            ("meta", "remark", None),
+            *(
+                ("analysis", k, None)
+                for k in ("intervals", "events", "transitions", "gaps")
+            ),
+        ]:
+            with self.subTest(field=field, value=value):
+                original = record("test")[col]
+                with transaction() as db:
+                    db.execute(
+                        f"UPDATE records SET {col}=?",
+                        (dump(dict(json.loads(original), **{field: value})),),
+                    )
+                self.assertEqual(self.operator.get(self.url).status_code, 200)
+                with transaction() as db:
+                    db.execute(f"UPDATE records SET {col}=?", (original,))
+        with transaction() as db:
+            db.execute("UPDATE records SET history=?", (dump([dict(changes=None)]),))
+        self.assertEqual(self.operator.get(self.url).status_code, 200)
+
+    def test_draft_privacy_and_unknown_unit(self):
+        with transaction() as db:
+            db.execute("UPDATE records SET owner='OTHER'")
+        for client in (self.reviewer, self.operator):
+            for query in ("", "?scope=lab", "?device=F001", "?state=草稿"):
+                self.assertNotIn(
+                    'href="/records/test"',
+                    client.get("/" + query).get_data(as_text=True),
+                )
+            for suffix in ("", "/video", "/photo/0", "/keyframe/0"):
+                self.assertEqual(client.get(self.url + suffix).status_code, 403)
+        rows = json.loads(record("test")["rows"])
+        rows[0]["unit"] = ""
+        with transaction() as db:
+            db.execute("UPDATE records SET owner='JY001', rows=?", (dump(rows),))
+        self.assertIn("待核对", self.operator.get(self.url).get_data(as_text=True))
+
+    def test_broken_review_queue_and_export(self):
+        with transaction() as db:
+            db.execute("UPDATE records SET rows='[]',state='待复核'")
+        self.assertIn("退回修正", self.reviewer.get(self.url).get_data(as_text=True))
+        self.assertEqual(self.decision("退回", opinion="重新采集").status_code, 302)
+        self.assertEqual(record("test")["state"], "已退回")
+        self.assertIn("重新采集", self.operator.get(self.url).get_data(as_text=True))
+        with transaction() as db:
+            db.execute("UPDATE records SET state='已确认'")
+        self.assertNotIn(
+            "下载演示 Excel", self.reviewer.get("/").get_data(as_text=True)
+        )
+        self.assertEqual(self.reviewer.get("/excel").status_code, 409)
+
+    def test_invalid_catalog_and_settings(self):
+        with transaction() as db:
+            for table in ("configs", "templates", "boxes"):
+                db.execute(f"UPDATE {table} SET body='bad record'")
+            db.execute("UPDATE settings SET value=NULL WHERE name='timeout'")
+            db.execute(
+                "UPDATE settings SET value='invalid' WHERE name IN ('unstable','confidence')"
+            )
+        self.assertEqual(app.test_client().get("/login").status_code, 200)
+        self.assertEqual(self.operator.get("/").status_code, 200)
+        page = self.reviewer.get("/config")
+        self.assertEqual(page.status_code, 200)
+        for table in ("configs", "templates", "boxes"):
+            self.assertIn(table, page.get_data(as_text=True))
+
+    def test_missing_photo_and_keyframe_permissions(self):
+        rows = json.loads(record("test")["rows"])
+        rows[0]["photo"] = "missing-id"
+        with transaction() as db:
+            db.execute("UPDATE records SET rows=? WHERE id='test'", (dump(rows),))
+        self.assertEqual(self.operator.get(self.url + "/photo/0").status_code, 404)
+        frame = self.operator.get(self.url + "/keyframe/0")
+        self.assertEqual(frame.mimetype, "image/jpeg")
+        self.assertTrue(frame.data.startswith(bytes.fromhex("ffd8")))
+        self.assertEqual(self.operator.get(self.url + "/keyframe/0").data, frame.data)
+
+    def test_judgment_snapshot(self):
+        self.assertEqual(self.edit(intent="submit", signed="on").status_code, 302)
+        self.assertEqual(self.decision("确认", opinion="复核通过").status_code, 302)
+        result = json.loads(record("test")["meta"])["judgment"]
+        self.assertEqual(
+            (result["overall"], result["release"], len(result["measurements"])),
+            ("合格", "可使用", 9),
+        )
+        self.assertTrue(all(r["passed"] for r in result["measurements"]))

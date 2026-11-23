@@ -32,7 +32,53 @@ def details(rec):
             or not all(isinstance(r, dict) for r in rows)
         ):
             raise ValueError
-        return calculate(rows, cfg, meta, tpl, analysis, rec["state"])
+        # 可选列表允许旧版本省略或写 null；非空但结构损坏的记录仅供核对。
+        for key in ("intervals", "events", "transitions", "gaps"):
+            seq = analysis.get(key)
+            if seq is None:
+                seq = []
+            if not isinstance(seq, list):
+                raise ValueError(key)
+            for item in seq:
+                if key == "intervals":
+                    if not isinstance(item, dict):
+                        raise ValueError(key)
+                elif (
+                    not isinstance(item, list)
+                    or len(item) != 2
+                    or not isinstance(item[0], (int, float))
+                    or (key != "events" and not isinstance(item[1], (int, float)))
+                ):
+                    raise ValueError(key)
+            analysis[key] = seq
+        if analysis.get("cards") is None:
+            analysis["cards"] = {}
+        if not isinstance(analysis["cards"], dict):
+            raise ValueError("cards")
+        analysis["unstable"] = float(analysis.get("unstable") or 10)
+        meta["size"] = int(meta.get("size") or 0)
+        meta["remark"] = meta.get("remark") or ""
+        if not isinstance(meta["remark"], str):
+            raise ValueError("remark")
+        actions = meta.get("actions") or []
+        if not isinstance(actions, list) or any(
+            not isinstance(x, list) or len(x) != 2 for x in actions
+        ):
+            raise ValueError("actions")
+        for event in history:
+            if not isinstance(event, dict):
+                raise ValueError("history")
+            changes = event.get("changes") or []
+            if not isinstance(changes, list) or any(
+                not isinstance(c, dict)
+                or not all(isinstance(c.get(k), dict) for k in ("before", "after"))
+                for c in changes
+            ):
+                raise ValueError("changes")
+            event["changes"] = changes
+        result = calculate(rows, cfg, meta, tpl, analysis, rec["state"])
+        result.update(analysis=analysis, history=history)
+        return result
     except (ValueError, KeyError, TypeError, IndexError, ArithmeticError):
         return dict(
             rows=rows if isinstance(rows, list) else [],
@@ -79,6 +125,8 @@ def calculate(rows, cfg, meta, tpl, analysis, state):
     for i, row in enumerate(rows):
         for field in ("value", "unit", "time", "verification"):
             row[field] = str(row.get(field) or "")
+        if type(row.get("sop", False)) is not bool:
+            raise ValueError("稳定性字段无效")
         row.setdefault("sop", False)
         group = i // 3
         row["nominal"] = cfg["weights"][group]
@@ -146,13 +194,13 @@ def problems(rec):
         errors.append("天平卡与所选设备不一致")
     if m.get("box") != d["cfg"]["box"]:
         errors.append("核对砝码盒编号")
-    detected = json.loads(rec["analysis"]).get("cards", {})
+    detected = d["analysis"]["cards"]
     if any(detected.get(k) != m.get(k) for k in ("person", "card")) and not m.get(
         "identity_reason"
     ):
         errors.append("识别卡缺失或不一致，请对照原片填写人工核对原因")
     for k, label, allowed in [
-        ("clean", "清洁", ("是", "否")),
+        ("clean", "清洁", ("是", "否", "异常")),
         ("level", "水平调节", ("是", "否")),
         ("external", "外部校正", ("是", "否")),
         ("internal", "内部校正", ("NA",) if d["cfg"]["mode"] == "NA" else ("是", "否")),
@@ -161,6 +209,7 @@ def problems(rec):
             errors.append("请核对" + label)
     if (
         d["overall"] == "不合格"
+        or m.get("clean") == "异常"
         or "否" in [m.get(k) for k in ("clean", "level", "external", "internal")]
     ) and m.get("remark", "").strip() in ("", "无"):
         errors.append("请填写异常现象及处置说明")
@@ -169,6 +218,13 @@ def problems(rec):
         label = f"第 {i} 行"
         if not r["value"] or "passed" not in r or Decimal(r["value"]) == 0:
             errors.append(label + "缺有效示值")
+        supported = d["cfg"].get("screen_unit_supported")
+        if (
+            supported in ("g", "mg")
+            and r["unit"] in ("g", "mg")
+            and r["unit"] != supported
+        ):
+            errors.append(label + "示值单位与设备档案不符")
         if r["unit"] not in ("g", "mg"):
             errors.append(label + "缺有效单位")
         if not r["time"] or float(r["time"]) <= previous:

@@ -38,14 +38,9 @@ def install(app):
             user = db.execute(
                 "SELECT * FROM users WHERE code=? AND active=1", (session.get("user"),)
             ).fetchone()
-            timeout = (
-                int(
-                    db.execute(
-                        "SELECT value FROM settings WHERE name='timeout'"
-                    ).fetchone()[0]
-                )
-                * 60
-            )
+            from .store import setting
+
+            timeout = 60 * setting(db, "timeout")
         if (
             user
             and session.get("epoch") == user["epoch"]
