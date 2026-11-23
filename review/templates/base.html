@@ -16,6 +16,7 @@
 <button>退出</button>
 </form>{% endif %}</header>
 <main>
+    {% for warning in g.catalog_errors %}<p class="warn">{{ warning }}</p>{% endfor %}
     {% block content %}{% endblock %}
 </main>
 </body>

@@ -7,7 +7,8 @@
 <div class="fields">{% for k,t in [('code','天平编号'),('uid','设备唯一号'),('department','科室'),('box','砝码盒号'),('manufacturer','厂商'),('model','型号'),('serial','出厂序列号'),('firmware','软件版本')] %}<label>{{ t }}<input name="{{ k }}"
             value="{{ c.get(k,'') }}"
             {% if c and k=='code' %}readonly{% endif %}>
-</label>{% endfor %}<label>内部校正方式<select name="mode">{% for a in ['手动触发','自动触发','NA'] %}<option {% if c.mode==a %}selected{% endif %}>{{ a }}</option>{% endfor %}</select>
+</label>{% endfor %}<label>屏幕单位<select name="screen_unit_supported">{% for u in ['g','mg','两者'] %}<option {{'selected' if c.get('screen_unit_supported','两者')==u}}>{{u}}</option>{% endfor %}</select></label>
+<label>屏幕显示日期时间<select name="has_screen_datetime">{% for v in ['未知','是','否'] %}<option {{'selected' if c.get('has_screen_datetime','未知')==v}}>{{v}}</option>{% endfor %}</select></label><label>内部校正方式<select name="mode">{% for a in ['手动触发','自动触发','NA'] %}<option {% if c.mode==a %}selected{% endif %}>{{ a }}</option>{% endfor %}</select>
 </label>
 {% for k,t in [('ranges','各量程 Max（g）'),('divisions','对应分度值（mg）'),('weights','盒内三个标称值（g）')] %}<label>{{ t }}<input required
             name="{{ k }}"
@@ -50,7 +51,7 @@
 </form>
 </details>{% endfor %}
 <details>
-<summary>配置变更记录</summary>{% for r in revisions %}<p>{{ r.at }}　{{ r.actor }}　{{ r.action }}　{{ r.target }}　v{{ r.detail }}</p>{% endfor %}</details>
+<summary>配置变更记录</summary>{% for r in revisions %}<p>{{ r.at }}　{{ r.actor }}　{{ r.action }}　{{ r.target }}　{{ r.detail }}</p>{% endfor %}</details>
 <section>
 <h2>记录模板 v{{ tpl.revision }}</h2>
 <form method="post" class="fields">

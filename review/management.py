@@ -1,4 +1,3 @@
-import json
 import re
 from contextlib import closing
 from decimal import Decimal, InvalidOperation
@@ -10,6 +9,17 @@ from .security import ROLES, allow, confirmation, create_user
 from .store import audit, database, dump, latest_configs, limits, now, transaction
 
 management = Blueprint("manage", __name__)
+
+
+def change_detail(before, after):
+    before = before or {}
+    return dump(
+        {
+            key: [before.get(key), value]
+            for key, value in after.items()
+            if before.get(key) != value
+        }
+    )
 
 
 @management.route("/admin", methods=["GET", "POST"])
@@ -25,6 +35,12 @@ def admin():
                     abort(400, "填写介质编号并选择状态")
                 audit(db, g.user["code"], "介质" + status, identifier)
             elif f.get("kind") == "settings":
+                previous = dict(
+                    db.execute(
+                        "SELECT name,value FROM settings WHERE name IN ('timeout','confidence','unstable')"
+                    )
+                )
+                updated = {}
                 for name, lo, hi in [
                     ("timeout", 1, 1440),
                     ("confidence", 0, 1),
@@ -36,10 +52,16 @@ def admin():
                         abort(400, "参数格式有误")
                     if not lo <= v <= hi:
                         abort(400, "参数超出范围")
+                    updated[name] = str(v)
                     db.execute(
                         "UPDATE settings SET value=? WHERE name=?", (str(v), name)
                     )
-                audit(db, g.user["code"], "修改系统参数")
+                audit(
+                    db,
+                    g.user["code"],
+                    "修改系统参数",
+                    detail=change_detail(previous, updated),
+                )
             else:
                 code = f.get("code", "").strip()
                 kind = f.get("kind")
@@ -87,7 +109,10 @@ def admin():
                         g.user["code"],
                         "新增账号" if kind == "create" else "维护账号",
                         code,
-                        role + " " + ("启用" if active else "停用"),
+                        change_detail(
+                            dict(old) if old else {},
+                            dict(role=role, active=active, name=name),
+                        ),
                     )
         return redirect("/admin")
     with closing(database()) as db:
@@ -176,6 +201,11 @@ def config():
                     page = confirmation(f"确认将砝码盒 {code} 保存为停用状态？")
                     if page:
                         return page
+                from .store import catalog
+
+                previous = next(
+                    (b for b in catalog(db, "boxes") if b["code"] == code), {}
+                )
                 body = dict(
                     code=code,
                     weights=weights,
@@ -186,7 +216,13 @@ def config():
                 db.execute(
                     "INSERT INTO boxes VALUES(?,?,?)", (code, ver + 1, dump(body))
                 )
-                audit(db, g.user["code"], "确认砝码盒版本", code, str(ver + 1))
+                audit(
+                    db,
+                    g.user["code"],
+                    "确认砝码盒版本",
+                    code,
+                    change_detail(previous, body),
+                )
             elif f.get("kind") == "template":
                 ver = db.execute("SELECT MAX(revision) FROM templates").fetchone()[0]
                 if str(ver) != f.get("version"):
@@ -201,9 +237,18 @@ def config():
                     or tpl["layout"] not in ("纵向", "横向")
                 ):
                     abort(400, "模板字段无效")
+                from .store import catalog
+
+                previous = next(iter(catalog(db, "templates")), {})
                 tpl.update(revision=ver + 1, effective=now())
                 db.execute("INSERT INTO templates VALUES(?,?)", (ver + 1, dump(tpl)))
-                audit(db, g.user["code"], "更新记录模板", str(ver + 1))
+                audit(
+                    db,
+                    g.user["code"],
+                    "更新记录模板",
+                    str(ver + 1),
+                    change_detail(previous, tpl),
+                )
             else:
                 cfg = {
                     k: f.get(k, "").strip()
@@ -219,6 +264,12 @@ def config():
                         "firmware",
                     )
                 }
+                cfg["screen_unit_supported"] = f.get("screen_unit_supported", "两者")
+                cfg["has_screen_datetime"] = f.get("has_screen_datetime", "未知")
+                if cfg["screen_unit_supported"] not in ("g", "mg", "两者") or cfg[
+                    "has_screen_datetime"
+                ] not in ("是", "否", "未知"):
+                    abort(400, "屏幕配置无效")
                 cfg["box"] = cfg["box"] or "FM2512921"
                 if (
                     not re.fullmatch("[A-Za-z0-9]{1,20}", cfg["uid"])
@@ -271,7 +322,10 @@ def config():
                 if f.get("active") == "on" and not box_status(db, cfg):
                     abort(400, "请先维护对应的有效砝码盒及三个标称值")
                 old = next((c for c in configs if c["code"] == cfg["code"]), None)
-                revision = old["revision"] if old else 0
+                revision = db.execute(
+                    "SELECT COALESCE(MAX(revision),0) FROM configs WHERE code=?",
+                    (cfg["code"],),
+                ).fetchone()[0]
                 if f.get("version") != str(revision):
                     abort(409, "设备版本已变化，请刷新")
                 if old and f.get("active") != "on":
@@ -292,22 +346,25 @@ def config():
                     g.user["code"],
                     "确认设备及砝码盒配置",
                     cfg["code"],
-                    str(revision + 1),
+                    change_detail(old, cfg),
                 )
         return redirect("/config")
     with closing(database()) as db:
         configs = latest_configs(db)
-        tpl = json.loads(
-            db.execute(
-                "SELECT body FROM templates ORDER BY revision DESC LIMIT 1"
-            ).fetchone()[0]
-        )
-        boxes = [
-            json.loads(r[0])
-            for r in db.execute(
-                "SELECT body FROM boxes b WHERE revision=(SELECT MAX(revision) FROM boxes WHERE code=b.code)"
+        from .store import DEFAULT_TEMPLATE, catalog
+
+        templates = catalog(db, "templates")
+        tpl = (
+            templates[0]
+            if templates
+            else dict(
+                DEFAULT_TEMPLATE,
+                revision=db.execute(
+                    "SELECT COALESCE(MAX(revision),0) FROM templates"
+                ).fetchone()[0],
             )
-        ]
+        )
+        boxes = catalog(db, "boxes")
         revisions = db.execute(
             "SELECT at,actor,action,target,detail FROM audit WHERE action IN ('确认砝码盒版本','确认设备及砝码盒配置','更新记录模板') ORDER BY id DESC"
         ).fetchall()
@@ -367,7 +424,12 @@ def rehearsal():
             restore(archive, Path(folder) / "restored")
         except Exception as exc:
             with transaction() as db:
-                audit(db, g.user["code"], "恢复演练失败", detail=type(exc).__name__)
+                audit(
+                    db,
+                    g.user["code"],
+                    "恢复演练失败",
+                    detail=f"{type(exc).__name__}: {str(exc)[:200]}",
+                )
             abort(503, "恢复演练失败，请检查视频和备份空间")
     with transaction() as db:
         audit(db, g.user["code"], "恢复演练通过", detail="视频哈希及数据库完整性已校验")

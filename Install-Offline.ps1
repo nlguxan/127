@@ -61,6 +61,8 @@ if ($LASTEXITCODE) { throw "离线依赖安装失败" }
 & $runtime -m pip --disable-pip-version-check --isolated check
 if ($LASTEXITCODE) { throw "依赖自检失败，请核对离线介质后重试。" }
 $data = if ($env:BALANCE_DATA) { $env:BALANCE_DATA } else { Join-Path $PSScriptRoot ".review-data" }
+& $runtime -c "from review.reports import register_font; register_font()"
+if ($LASTEXITCODE) { throw "离线中文字体无法加载，请核对交付包或 BALANCE_FONT。" }
 & $runtime -m review.maintenance ensure (Join-Path $data "本机初始账号.txt")
 if ($LASTEXITCODE) { throw "初始化失败" }
 if (Test-Path $legacyPending) { Remove-Item -LiteralPath $legacyPending }

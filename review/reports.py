@@ -4,6 +4,7 @@ import os
 from contextlib import closing
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from flask import Blueprint, abort, g, render_template, request, send_file
@@ -24,7 +25,10 @@ reports = Blueprint("reports", __name__)
 
 def register_font():
     if "LabChinese" not in pdfmetrics.getRegisteredFontNames():
-        font = os.environ.get("BALANCE_FONT", r"C:\Windows\Fonts\simhei.ttf")
+        font = os.environ.get(
+            "BALANCE_FONT",
+            str(Path(__file__).parent / "fonts" / "ZCOOLXiaoWei-Regular.ttf"),
+        )
         pdfmetrics.registerFont(TTFont("LabChinese", font))
 
 
@@ -254,7 +258,13 @@ def export(key=None):
                 )
     except Exception as exc:
         with transaction() as db:
-            audit(db, g.user["code"], "PDF 导出失败", target, type(exc).__name__)
+            audit(
+                db,
+                g.user["code"],
+                "PDF 导出失败",
+                target,
+                f"{type(exc).__name__}: {str(exc)[:200]}",
+            )
         abort(503, "无法生成 PDF，请检查本地中文字体并重试")
     with transaction() as db:
         audit(db, g.user["code"], "导出 PDF", target)
@@ -303,30 +313,43 @@ def statistics():
     from .store import latest_configs
 
     with closing(database()) as db:
-        records = filtered(db, True)
+        records = filtered(db, True, summary=True)
         configs = latest_configs(db)
-        pending = [r for r in filtered(db) if r["state"] == "待复核"]
-    if any(problems(r) for r in records):
-        abort(409, "选定范围有不完整的已确认记录，请核对原始资料")
-    chosen = next(
-        (r for r in records if r["id"] == request.args.get("record")),
-        records[0] if records else None,
-    )
-    ds = [(r, details(r)) for r in records]
-    try:
-        anchor = date.fromisoformat(
-            request.args.get("week")
-            or (
-                details(chosen)["meta"]["start"][:10]
-                if chosen
-                else date.today().isoformat()
-            )
+        pending = filtered(db, summary=True, pending=True)
+        selected = next(
+            (r for r in records if r["id"] == request.args.get("record")),
+            records[0] if records else None,
         )
-    except ValueError:
-        abort(400, "周日期无效")
-    monday = anchor - timedelta(days=anchor.weekday())
-    days = [(monday + timedelta(days=i)).isoformat() for i in range(5)]
-    code = chosen["device"] if chosen else request.args.get("device", "")
+        chosen = fetch(db, selected["id"]) if selected else None
+        if chosen and problems(chosen):
+            abort(409, "选定记录未通过自检，请核对原始资料")
+        try:
+            anchor = date.fromisoformat(
+                request.args.get("week")
+                or (
+                    json.loads(chosen["meta"])["start"][:10]
+                    if chosen
+                    else date.today().isoformat()
+                )
+            )
+        except ValueError:
+            abort(400, "周日期无效")
+        monday = anchor - timedelta(days=anchor.weekday())
+        days = [(monday + timedelta(days=i)).isoformat() for i in range(5)]
+        code = chosen["device"] if chosen else request.args.get("device", "")
+        ds = []
+        for r in records:
+            if r["device"] != code:
+                continue
+            try:
+                start = json.loads(r["meta"])["start"][:10]
+            except (TypeError, ValueError, KeyError):
+                abort(409, "选定设备存在缺少日期的已确认记录")
+            if start in days:
+                full = fetch(db, r["id"])
+                if problems(full):
+                    abort(409, "选定周有记录未通过自检")
+                ds.append((r, details(full)))
     week = [
         [d for r, d in ds if r["device"] == code and d["meta"]["start"][:10] == day]
         for day in days
@@ -340,7 +363,13 @@ def statistics():
             payload = weekly_pdf(code, days, week)
         except Exception as exc:
             with transaction() as db:
-                audit(db, g.user["code"], "周表导出失败", code, type(exc).__name__)
+                audit(
+                    db,
+                    g.user["code"],
+                    "周表导出失败",
+                    code,
+                    f"{type(exc).__name__}: {str(exc)[:200]}",
+                )
             abort(503, "周表 PDF 生成失败，请检查字体并重试")
         with transaction() as db:
             audit(db, g.user["code"], "导出周统计", code, days[0])
@@ -377,7 +406,7 @@ def weekly_pdf(code, days, week):
         bottomMargin=32,
     )
     style = ParagraphStyle(
-        "week", fontName="LabChinese", fontSize=9, leading=12, wordWrap="CJK"
+        "week", fontName="LabChinese", fontSize=8, leading=9, wordWrap="CJK"
     )
 
     def cell(s):
@@ -398,6 +427,40 @@ def weekly_pdf(code, days, week):
         flow.append(Spacer(1, 8))
         rows = [["校验日期", *days]]
         columns = [c[n] if len(c) > n else None for c in week]
+        for label, k in [
+            ("科室", "department"),
+            ("设备唯一号", "uid"),
+            ("Max (g)", "ranges"),
+            ("d (mg)", "divisions"),
+            ("内校方式", "mode"),
+        ]:
+            rows.append(
+                [
+                    label,
+                    *[
+                        (
+                            " / ".join(d["cfg"][k])
+                            if isinstance(d["cfg"][k], list)
+                            else d["cfg"][k]
+                        )
+                        if d
+                        else "—"
+                        for d in columns
+                    ],
+                ]
+            )
+        for i in range(3):
+            rows.append(
+                [
+                    f"砝码/限度 {i + 1} (g)",
+                    *[
+                        f"{d['cfg']['weights'][i]} / {'～'.join(d['cfg']['limits'][i])}"
+                        if d
+                        else "—"
+                        for d in columns
+                    ],
+                ]
+            )
         for label, k in [
             ("清洁", "clean"),
             ("水平调节", "level"),

@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block content %}<section class="login">
-<h1>账号登录</h1>
+<p>系统运行在实验室内网。</p><h1>账号登录</h1>
 <form method="post">
 <input type="hidden" name="_csrf" value="{{ csrf() }}">
 <label>实验室账号<input name="code" autocomplete="username" required autofocus>

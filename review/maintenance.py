@@ -140,8 +140,17 @@ def main():
         elif args.command == "init":
             initialize_accounts(args.path)
         else:
-            with args.path.open("xb") as f:
-                backup(f)
+            args.path.parent.mkdir(exist_ok=True, parents=True)
+            # 同目录临时文件：硬链接发布成功前不占用目标名，也不会覆盖已有备份。
+            import os
+
+            with tempfile.TemporaryDirectory(dir=args.path.parent) as tmp:
+                staged = Path(tmp) / "backup.zip"
+                backup(staged)
+                if os.name == "nt":
+                    staged.rename(args.path)
+                else:
+                    os.link(staged, args.path)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@
 <tr>{% for day in days %}<th>{{ day }}</th>{% endfor %}</tr>
 <tr>{% for col in week %}<td>{% for d in col %}<p>清洁 {{ d.meta.clean }} · 水平 {{ d.meta.level }}</p>
 <p>内校 {{ d.meta.internal }} · 外校 {{ d.meta.external }}</p>
-<p>砝码盒 {{ d.cfg.box }}</p>{% for r in d.rows %}<p>{{ r.clock[-5:] }}　{{ r.value }} {{ r.unit }}</p>{% endfor %}<p>{{ d.overall }} · {{ d.release }}</p>
+<p>{{d.cfg.department}} · {{d.cfg.uid}} · Max {{d.cfg.ranges|join('/')}} g · d {{d.cfg.divisions|join('/')}} mg · {{d.cfg.mode}}</p><p>砝码盒 {{ d.cfg.box }}</p>{% for w in d.cfg.weights %}<p>{{w}} g · 限度 {{d.cfg.limits[loop.index0]|join('～')}} g</p>{% endfor %}{% for r in d.rows %}<p>{{ r.clock[-5:] }}　{{ r.value }} {{ r.unit }}</p>{% endfor %}<p>{{ d.overall }} · {{ d.release }}</p>
 <p>备注 {{ d.meta.remark }}</p>
 <p>{{ d.meta.signed }} / {{ d.meta.reviewer }}</p>{% else %}无已确认记录{% endfor %}</td>{% endfor %}</tr>
 </table>

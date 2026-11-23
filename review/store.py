@@ -32,6 +32,8 @@ def seed_config(code):
         department="化学室",
         box="FM2512920" if first else "FM2512921",
         mode="手动触发",
+        screen_unit_supported="g" if first else "两者",
+        has_screen_datetime="未知",
         weights=weights,
         ranges=["220"] if first else ["120", "40"],
         divisions=["0.1"] if first else ["0.1", "0.01"],
@@ -97,11 +99,15 @@ def database():
                         "INSERT OR IGNORE INTO boxes VALUES(?,1,?)",
                         (cfg["box"], dump(payload)),
                     )
+                audit(db, "系统", "数据库升级", detail="结构版本 1 → 2")
                 db.execute("PRAGMA user_version=2")
             db.commit()
         except BaseException:
             db.close()
             raise
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS records_parent_state ON records(parent,state)"
+    )
     return db
 
 
@@ -192,12 +198,105 @@ def transaction():
         db.close()
 
 
+def setting(db, name):
+    specs = {
+        "timeout": (int, 1, 1440, 30),
+        "confidence": (float, 0, 1, 0.8),
+        "unstable": (int, 2, 3600, 10),
+    }
+    convert, lo, hi, default = specs[name]
+    row = db.execute("SELECT value FROM settings WHERE name=?", (name,)).fetchone()
+    try:
+        value = convert(row[0]) if row else default
+        if lo <= value <= hi:
+            return value
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
+
+
+def catalog(db, table):
+    from flask import g
+
+    queries = {
+        "templates": "SELECT rowid AS rid,* FROM templates ORDER BY revision DESC LIMIT 1",
+        "configs": "SELECT rowid AS rid,* FROM configs c WHERE revision=(SELECT MAX(revision) FROM configs WHERE code=c.code) ORDER BY code",
+        "boxes": "SELECT rowid AS rid,* FROM boxes c WHERE revision=(SELECT MAX(revision) FROM boxes WHERE code=c.code) ORDER BY code",
+    }
+    values = []
+    for row in db.execute(queries[table]):
+        try:
+            obj = json.loads(row["body"])
+            if not isinstance(obj, dict) or obj.get("revision") != row["revision"]:
+                raise ValueError("版本字段无效")
+            if table == "templates":
+                if not all(
+                    isinstance(obj.get(k), str)
+                    for k in DEFAULT_TEMPLATE
+                    if k != "revision"
+                ) or obj["layout"] not in ("横向", "纵向"):
+                    raise ValueError("模板字段无效")
+            else:
+                if obj.get("code") != row["code"] or not isinstance(
+                    obj.get("active"), bool
+                ):
+                    raise ValueError("编号或状态无效")
+                weights = obj["weights"]
+                if (
+                    not isinstance(weights, list)
+                    or len(weights) != 3
+                    or not all(isinstance(w, str) for w in weights)
+                    or any(
+                        not Decimal(w).is_finite() or Decimal(w) <= 0 for w in weights
+                    )
+                ):
+                    raise ValueError("砝码配置无效")
+                if table == "configs":
+                    if not all(
+                        isinstance(obj.get(k), str) and obj[k]
+                        for k in ("uid", "box", "department", "mode")
+                    ):
+                        raise ValueError("设备字段缺失")
+                    ranges = obj["ranges"]
+                    if (
+                        not isinstance(ranges, list)
+                        or not isinstance(obj.get("divisions"), list)
+                        or not all(
+                            isinstance(v, str) for v in [*ranges, *obj["divisions"]]
+                        )
+                    ):
+                        raise ValueError("量程与分度值须为十进制文本")
+
+                    if (
+                        len(ranges) not in (1, 2)
+                        or len(obj["divisions"]) != len(ranges)
+                        or len(obj["groups"]) != 3
+                        or any(
+                            type(i) is not int or not 0 <= i < len(ranges)
+                            for i in obj["groups"]
+                        )
+                    ):
+                        raise ValueError("量程配置无效")
+                    if any(
+                        not Decimal(v).is_finite() or Decimal(v) <= 0
+                        for v in [*ranges, *obj["divisions"]]
+                    ) or [[Decimal(v) for v in pair] for pair in obj["limits"]] != [
+                        [Decimal(v) for v in limits(w)] for w in weights
+                    ]:
+                        raise ValueError("分度值或限度无效")
+            values.append(obj)
+        except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+            msg = f"{table} 第 {row['rid']} 行配置不可用：{exc}"
+            if "catalog_errors" not in g:
+                g.catalog_errors = []
+            if msg not in g.catalog_errors:
+                g.catalog_errors.append(msg)
+            current_app.logger.warning(msg)
+    return values
+
+
 def latest_configs(db):
-    return [
-        json.loads(r[0])
-        for r in db.execute("""SELECT body FROM configs c WHERE revision=
-        (SELECT MAX(revision) FROM configs WHERE code=c.code) ORDER BY code""")
-    ]
+    return catalog(db, "configs")
 
 
 def fetch(db, key):
@@ -209,13 +308,9 @@ def fetch(db, key):
 
 
 def box_status(db, cfg):
-    row = db.execute(
-        "SELECT body FROM boxes WHERE code=? ORDER BY revision DESC LIMIT 1",
-        (cfg["box"],),
-    ).fetchone()
-    if not row:
+    box = next((b for b in catalog(db, "boxes") if b["code"] == cfg["box"]), None)
+    if box is None:
         return None
-    box = json.loads(row[0])
     return (
         box
         if box["active"]
